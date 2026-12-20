@@ -77,7 +77,7 @@ _Static_assert(SEED_DIR_MAX + 5 + 20 + 1 + 20 + 5 + 1 <= SEED_PATH_MAX,
 #define SEED_MAX_EVICT_PER_SWEEP 64
 #define SEED_DEFAULT_MAX_FILE_SIZE  (16ull * 1024 * 1024)
 #define SEED_DEFAULT_MAX_INGEST     8
-#define SEED_DEFAULT_TYPES "image/png,image/jpeg,image/gif,image/webp"
+#define SEED_DEFAULT_TYPES "image/png,image/jpeg,image/gif,image/webp," SEED_TYPE_BBS_POST
 
 /*
  * Access times are seconds, but eviction orders by them, and a busy second

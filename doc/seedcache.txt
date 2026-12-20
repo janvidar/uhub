@@ -699,7 +699,7 @@ SVG is deliberately undetectable. The media type is decided by inspecting the
 first 64 bytes of the file; the type the poster claims in mt=, and any filename
 extension, are ignored entirely. PNG, JPEG, GIF, WebP, AVIF, HEIC, BMP and PDF
 are recognised; the default allowlist (seed_allowed_types) is PNG, JPEG, GIF
-and WebP. There is no code path that can return image/svg+xml, and this is on
+and WebP, plus the bulletin board post type. There is no code path that can return image/svg+xml, and this is on
 purpose rather than an omission: SVG carries script, and a client that renders
 chat in a web view would be executing it from the seeder's own origin. An SVG
 file falls through to text/plain or application/octet-stream, neither of which
