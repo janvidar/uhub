@@ -184,6 +184,18 @@ struct ADC_user
 	 * and every connect request from it silently unanswered.
 	 */
 	char address[INET6_ADDRSTRLEN+1];
+
+	/**
+	 * The I4 and I6 the hub published, each "" when absent, and the UDP ports
+	 * the user advertised for them (U4, U6), each 0 when absent or not a valid
+	 * port. A UDP port is what makes a user active for searches: a search
+	 * result is sent to it directly rather than routed through the hub.
+	 */
+	char address4[INET6_ADDRSTRLEN+1];
+	char address6[INET6_ADDRSTRLEN+1];
+	uint16_t udp_port4;
+	uint16_t udp_port6;
+
 	char version[MAX_UA_LEN+1];
 
 	/**
@@ -214,6 +226,15 @@ struct ADC_user
  * @return the bits, or 0 when @p ct is NULL, empty or not a number.
  */
 int ADC_client_parse_client_type(const char* ct);
+
+/**
+ * Parse the value of an ADC U4 or U6 argument: a decimal UDP port.
+ *
+ * @param port the argument value, or NULL.
+ * @return the port, or 0 when @p port is NULL, empty, not a number or outside
+ *         1..65535.
+ */
+uint16_t ADC_client_parse_udp_port(const char* port);
 
 struct ADC_client_quit_reason
 {

@@ -100,6 +100,7 @@ typedef uint32_t fourcc_t;
 #define ADC_CMD_ESCH FOURCC('E', 'S', 'C', 'H')
 #define ADC_CMD_FSCH FOURCC('F', 'S', 'C', 'H')
 #define ADC_CMD_DRES FOURCC('D', 'R', 'E', 'S')
+#define ADC_CMD_URES FOURCC('U', 'R', 'E', 'S')
 
 /* PFSR: partial file sharing responses */
 #define ADC_CMD_DPSR FOURCC('D', 'P', 'S', 'R')
@@ -264,6 +265,7 @@ typedef uint32_t fourcc_t;
                                  */
 #define ADC_SCH_FLAG_TOKEN "TO" /* use this token for search replies */
 #define ADC_SCH_FLAG_TTH "TR"   /* search for a file with this exact TTH root */
+#define ADC_SCH_FLAG_SUDP_KEY "KY" /* SUDP: encrypt the UDP result with this key */
 
 #define ADC_RES_FLAG_FILE_NAME "FN" /* file name */
 #define ADC_RES_FLAG_FILE_SIZE "SI" /* file size */

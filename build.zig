@@ -104,6 +104,7 @@ const seeder_daemon_sources = [_][]const u8{
     "src/seeder/grant.c",
     "src/seeder/hubconn.c",
     "src/seeder/ingest.c",
+    "src/seeder/udp.c",
 };
 
 // uhub-fuse. fs.c and main.c are the only files that include <fuse.h>, so the
@@ -191,6 +192,7 @@ const tcc_sources = [_][]const u8{
     "test_seedgrant.tcc",
     "test_seedhttp.tcc",
     "test_seedhub.tcc",
+    "test_seedudp.tcc",
     "test_seedingest.tcc",
     "test_seedpost.tcc",
     "test_seedsniff.tcc",

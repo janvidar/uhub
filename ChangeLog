@@ -66,7 +66,8 @@ Incompatible changes (action required beyond replacing the binaries):
 New features:
 - uhub-seeder, a separate daemon that keeps content posted in chat available
   after its poster leaves: it logs in as a registered bot, fetches what chat
-  magnets point to, verifies it against the TTH and answers searches for it.
+  magnets point to, verifies it against the TTH and answers searches for it
+  (by UDP, encrypted with SUDP when asked, to active searchers).
   Being an active client, it also bridges two passive users. It can subscribe
   to bulletin boards and seed their posts. See doc/seedcache.txt.
 - uhub-fuse, an optional client that mounts a hub as a directory tree: hub

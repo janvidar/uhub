@@ -1324,9 +1324,18 @@ static int ADC_client_on_recv_line(struct ADC_client* client, const char* line, 
 					EXTRACT_NAMED_ARG_X(msg, "VE", user.version, sizeof(user.version));
 					EXTRACT_NAMED_ARG_X(msg, "ID", user.cid, sizeof(user.cid));
 					/* IPv4 by preference, IPv6 when that is all there is. */
-					EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV4_ADDR, user.address, sizeof(user.address));
-					if (!user.address[0])
-						EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV6_ADDR, user.address, sizeof(user.address));
+					EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV4_ADDR, user.address4, sizeof(user.address4));
+					EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV6_ADDR, user.address6, sizeof(user.address6));
+					uhub_strlcpy(user.address, user.address4[0] ? user.address4 : user.address6,
+						sizeof(user.address));
+
+					{
+						char port[8];
+						EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV4_UDP_PORT, port, sizeof(port));
+						user.udp_port4 = ADC_client_parse_udp_port(port);
+						EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV6_UDP_PORT, port, sizeof(port));
+						user.udp_port6 = ADC_client_parse_udp_port(port);
+					}
 
 					{
 						char ct[8];
@@ -2342,4 +2351,16 @@ int ADC_client_parse_client_type(const char* ct)
 		return 0;
 
 	return bits;
+}
+
+uint16_t ADC_client_parse_udp_port(const char* port)
+{
+	int value = 0;
+
+	/* Zero is what "no UDP port" means everywhere this is read, so a port of 0
+	   on the wire and junk on the wire both come out as passive. */
+	if (!port || !*port || !is_number(port, &value) || value < 1 || value > 65535)
+		return 0;
+
+	return (uint16_t) value;
 }

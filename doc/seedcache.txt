@@ -464,15 +464,33 @@ arrives as an ordinary broadcast or feature-cast:
   BSCH <clientSID> TR<39 char base32 TTH> TO<search token>
 
 If the TTH is in the cache, is not blocked, and is not pending deletion, the
-seeder replies directly to the searcher:
+seeder answers. How depends on the searcher, as ADC prescribes.
+
+An active searcher -- one whose INF carries a UDP port (U4 with an I4, or U6
+with an I6) -- is sent the result by UDP, to that address and port:
+
+  URES <seederCID> FN<name> SI<size> SL<slots> TR<tth> TO<token>
+
+If its search also carried an SUDP key (KY, 26 base32 characters), the datagram
+is encrypted with it: AES-128-CBC with a zero IV, the URES prefixed with 16
+random bytes and padded PKCS#5 style. A KY that is not a key is ignored, and the
+result goes out in plain text instead.
+
+A passive searcher has no UDP port, and gets the same result through the hub:
 
   DRES <seederSID> <clientSID> FN<name> SI<size> SL<slots> TR<tth> TO<token>
 
 FN is the stored name, or the TTH itself if there is none; SL is the number of
 upload slots; TO is echoed verbatim from the search, and omitted if the search
 carried none. A search without a TR term gets no answer at all -- there is no
-substring or filename search over the cache, by design. Results are sent over
-the hub connection; the seeder never answers over UDP.
+substring or filename search over the cache, by design.
+
+UDP results need only outbound UDP from the seeder to the searcher; nothing is
+received over UDP, and the seeder advertises no UDP port of its own, so the
+answers to its own searches come through the hub. If a datagram cannot be sent
+-- no socket for that address family, say -- the result goes through the hub
+instead. A datagram lost on the way is not detected, so on a network that drops
+outbound UDP set seed_udp_results = no, and every result goes through the hub.
 
 A client that asks for leaf hashes (CGET tthl) gets a recoverable error status
 rather than a dropped connection, so that it falls back to a plain file

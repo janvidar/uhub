@@ -38,6 +38,7 @@
 #include "uhub_limits.h"
 #include "util/log.h"
 #include "util/memory.h"
+#include "adc/message.h"
 #include "network/connection.h"
 #include "network/ipcalc.h"
 #include "network/network.h"
@@ -53,6 +54,7 @@
 #include "seeder/grant.h"
 #include "seeder/hubconn.h"
 #include "seeder/ingest.h"
+#include "seeder/udp.h"
 #include "util/getopt.h" /* bundled getopt on platforms without one (NEED_GETOPT; e.g. Windows) */
 
 #include <signal.h> /* sig_atomic_t, and sigaction() on POSIX */
@@ -198,6 +200,7 @@ static struct seeder_context
 	struct seed_commands*       commands;
 	struct seed_ingest_trigger* ingest;
 	struct seed_bbs*            bbs;
+	struct seed_udp*            udp;       /* search results by UDP; NULL when seed_udp_results is off */
 	struct seed_cc_policy       cc_policy;
 	struct ssl_context_handle*  tls_ctx;   /* server context, NULL without a certificate */
 	struct net_connection*      listener;
@@ -262,10 +265,49 @@ static void seeder_on_chat(void* ptr, const struct seed_user* from, const char* 
 	seed_ingest_on_chat(ctx->ingest, from, text);
 }
 
-static void seeder_on_search(void* ptr, const struct seed_user* from, const char* tth, const char* token)
+/*
+ * Answer an active searcher directly: a URES to its UDP port, encrypted with
+ * its SUDP key when it sent one.
+ *
+ * @return 1 if the datagram was handed to the kernel, 0 when it could not be
+ *         built or sent -- in which case the caller answers through the hub,
+ *         so a local failure costs the searcher nothing.
+ */
+static int seeder_answer_by_udp(struct seeder_context* ctx, const char* address, uint16_t port,
+	const struct seed_entry* entry, int slots, const char* token, const char* sudp_key)
+{
+	struct adc_message* res;
+	uint8_t key[SEED_SUDP_KEY_LEN];
+	uint8_t cipher[SEED_UDP_MAX_DATAGRAM];
+	int ok = 0;
+
+	res = seed_hub_build_udp_result(seed_hub_own_cid(ctx->hub), entry->tth, entry->size,
+		*entry->name ? entry->name : entry->tth, slots, token);
+	if (!res)
+		return 0;
+
+	if (sudp_key && *sudp_key && seed_sudp_parse_key(sudp_key, key))
+	{
+		size_t len = seed_sudp_encrypt(key, res->cache, res->length, cipher, sizeof(cipher));
+		ok = len && seed_udp_send(ctx->udp, address, port, cipher, len);
+		memset(key, 0, sizeof(key));
+	}
+	else
+	{
+		ok = seed_udp_send(ctx->udp, address, port, res->cache, res->length);
+	}
+
+	adc_msg_free(res);
+	return ok;
+}
+
+static void seeder_on_search(void* ptr, const struct seed_user* from, const char* tth, const char* token,
+	const char* sudp_key)
 {
 	struct seeder_context* ctx = (struct seeder_context*) ptr;
 	struct seed_entry entry;
+	const char* address = NULL;
+	uint16_t port = 0;
 	int slots;
 
 	if (!from || !tth)
@@ -282,6 +324,21 @@ static void seeder_on_search(void* ptr, const struct seed_user* from, const char
 	slots = ctx->config.seed_max_concurrent_upload - (int) seed_cc_active_uploads();
 	if (slots < 0)
 		slots = 0;
+
+	/*
+	 * An active searcher is answered the way ADC says it should be: by UDP, to
+	 * the port it advertised, and encrypted when it sent an SUDP key -- which
+	 * a hub-routed DRES cannot be. A passive searcher has no port, and is
+	 * answered through the hub.
+	 */
+	if (ctx->udp && seed_user_udp_target(from, &address, &port)
+		&& seeder_answer_by_udp(ctx, address, port, &entry, slots, token ? token : "", sudp_key))
+	{
+		LOG_INFO("seed: answering %s for TTH=%s by %s to %s port %u (%" PRIu64 " bytes, %d slots, token \"%s\")",
+			from->nick, entry.tth, (sudp_key && *sudp_key) ? "SUDP" : "UDP", address, (unsigned) port,
+			entry.size, slots, token ? token : "");
+		return;
+	}
 
 	/* Answering is the whole point of holding the file, so it is said out loud:
 	   a hit that produces no download afterwards is a different problem from a
@@ -859,6 +916,9 @@ static int seeder_start(struct seeder_context* ctx)
 	callbacks.on_bbs_board      = seeder_on_bbs_board;
 	callbacks.on_bbs_entry      = seeder_on_bbs_entry;
 
+	if (ctx->config.seed_udp_results)
+		ctx->udp = seed_udp_create();
+
 	ctx->hub = seed_hub_create(&ctx->config, &callbacks, ctx);
 	if (!ctx->hub)
 	{
@@ -995,6 +1055,9 @@ static void seeder_shutdown(struct seeder_context* ctx)
 	/* Not called from inside a callback: this only ever runs from the loop. */
 	seed_hub_destroy(ctx->hub);
 	ctx->hub = NULL;
+
+	seed_udp_destroy(ctx->udp);
+	ctx->udp = NULL;
 
 	seed_grants_destroy(ctx->grants);
 	ctx->grants = NULL;

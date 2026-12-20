@@ -698,6 +698,133 @@ EXO_TEST(seedhub_result_without_token, {
 	return ok;
 });
 
+/* -------------------------------------------------------------------------
+ * UDP results (URES) and SUDP keys
+ * ------------------------------------------------------------------------- */
+
+/* 26 base32 characters: the 16 bytes of an AES-128 key, as KY carries them. */
+#define SH_KEY "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+EXO_TEST(seedhub_search_sudp_key, {
+	struct seed_search search;
+	struct adc_message* msg = sh_msg("BSCH AAAB TR" SH_TTH " TOt1 KY" SH_KEY "\n");
+	int ok = msg && seed_hub_parse_search(msg, &search)
+		&& strcmp(search.sudp_key, SH_KEY) == 0
+		&& strcmp(search.token, "t1") == 0;
+	adc_msg_free(msg);
+	return ok;
+});
+
+EXO_TEST(seedhub_search_without_sudp_key, {
+	struct seed_search search;
+	struct adc_message* msg = sh_msg("BSCH AAAB TR" SH_TTH "\n");
+	int ok = msg && seed_hub_parse_search(msg, &search) && search.sudp_key[0] == '\0';
+	adc_msg_free(msg);
+	return ok;
+});
+
+/* A key that is not a key costs the encryption, never the answer. */
+EXO_TEST(seedhub_search_bad_sudp_key_dropped, {
+	struct seed_search a, b, c;
+	struct adc_message* short_key = sh_msg("BSCH AAAB TR" SH_TTH " KYABCDEF\n");
+	struct adc_message* lower_key = sh_msg("BSCH AAAB TR" SH_TTH " KYabcdefghijklmnopqrstuvwxyz\n");
+	struct adc_message* long_key  = sh_msg("BSCH AAAB TR" SH_TTH " KY" SH_KEY "A\n");
+	int ok = short_key && lower_key && long_key
+		&& seed_hub_parse_search(short_key, &a) && a.sudp_key[0] == '\0'
+		&& seed_hub_parse_search(lower_key, &b) && b.sudp_key[0] == '\0'
+		&& seed_hub_parse_search(long_key, &c) && c.sudp_key[0] == '\0';
+	adc_msg_free(short_key);
+	adc_msg_free(lower_key);
+	adc_msg_free(long_key);
+	return ok;
+});
+
+/* The whole line, byte for byte: a URES is "URES <cid>" and then exactly the
+   arguments a DRES carries. */
+EXO_TEST(seedhub_udp_result_wire_form, {
+	struct adc_message* res = seed_hub_build_udp_result(SH_CID, SH_TTH, 12345, "my file.png", 3, "tok9");
+	int ok = res && res->cmd == ADC_CMD_URES
+		&& strcmp(res->cache, "URES " SH_CID " FN/seed/my\\sfile.png SI12345 SL3 TR" SH_TTH " TOtok9\n") == 0
+		&& res->length == strlen(res->cache);
+	adc_msg_free(res);
+	return ok;
+});
+
+EXO_TEST(seedhub_udp_result_without_token, {
+	struct adc_message* res = seed_hub_build_udp_result(SH_CID, SH_TTH, 1, "a", 1, "");
+	int ok = res && strcmp(res->cache, "URES " SH_CID " FN/seed/a SI1 SL1 TR" SH_TTH "\n") == 0;
+	adc_msg_free(res);
+	return ok;
+});
+
+/* The CID is the only thing in a datagram that says who answered. */
+EXO_TEST(seedhub_udp_result_needs_a_cid, {
+	struct adc_message* none  = seed_hub_build_udp_result(NULL, SH_TTH, 1, "a", 1, "");
+	struct adc_message* empty = seed_hub_build_udp_result("", SH_TTH, 1, "a", 1, "");
+	struct adc_message* shortc = seed_hub_build_udp_result("MUAAAA", SH_TTH, 1, "a", 1, "");
+	struct adc_message* lower = seed_hub_build_udp_result("muaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SH_TTH, 1, "a", 1, "");
+	struct adc_message* badtth = seed_hub_build_udp_result(SH_CID, "ABC", 1, "a", 1, "");
+	int ok = !none && !empty && !shortc && !lower && !badtth;
+	adc_msg_free(none); adc_msg_free(empty); adc_msg_free(shortc);
+	adc_msg_free(lower); adc_msg_free(badtth);
+	return ok;
+});
+
+EXO_TEST(seedhub_udp_port_parse, {
+	return ADC_client_parse_udp_port("412") == 412
+		&& ADC_client_parse_udp_port("1") == 1
+		&& ADC_client_parse_udp_port("65535") == 65535
+		&& ADC_client_parse_udp_port("0") == 0
+		&& ADC_client_parse_udp_port("65536") == 0
+		&& ADC_client_parse_udp_port("-1") == 0
+		&& ADC_client_parse_udp_port("12a") == 0
+		&& ADC_client_parse_udp_port("") == 0
+		&& ADC_client_parse_udp_port(NULL) == 0;
+});
+
+static void sh_fill_udp(struct seed_user* user, const char* a4, uint16_t p4, const char* a6, uint16_t p6)
+{
+	sh_fill(user, 1, SH_CID, "active", a4 && *a4 ? a4 : (a6 ? a6 : ""), 0);
+	if (a4)
+		uhub_strlcpy(user->address4, a4, sizeof(user->address4));
+	if (a6)
+		uhub_strlcpy(user->address6, a6, sizeof(user->address6));
+	user->udp_port4 = p4;
+	user->udp_port6 = p6;
+}
+
+EXO_TEST(seedhub_udp_target_prefers_ipv4, {
+	struct seed_user user;
+	const char* address = NULL;
+	uint16_t port = 0;
+	sh_fill_udp(&user, "192.0.2.7", 4000, "2001:db8::7", 6000);
+	return seed_user_udp_target(&user, &address, &port)
+		&& strcmp(address, "192.0.2.7") == 0 && port == 4000;
+});
+
+EXO_TEST(seedhub_udp_target_ipv6_only, {
+	struct seed_user user;
+	const char* address = NULL;
+	uint16_t port = 0;
+	sh_fill_udp(&user, "192.0.2.7", 0, "2001:db8::7", 6000);
+	return seed_user_udp_target(&user, &address, &port)
+		&& strcmp(address, "2001:db8::7") == 0 && port == 6000;
+});
+
+/* A port is only half a target: U4 with no I4 is not somewhere to send. */
+EXO_TEST(seedhub_udp_target_passive, {
+	struct seed_user none, port_only, address_only;
+	const char* address = NULL;
+	uint16_t port = 0;
+	sh_fill_udp(&none, "192.0.2.7", 0, "2001:db8::7", 0);
+	sh_fill_udp(&port_only, "", 4000, "", 6000);
+	sh_fill_udp(&address_only, "192.0.2.7", 0, NULL, 0);
+	return !seed_user_udp_target(&none, &address, &port)
+		&& !seed_user_udp_target(&port_only, &address, &port)
+		&& !seed_user_udp_target(&address_only, &address, &port)
+		&& !seed_user_udp_target(NULL, &address, &port);
+});
+
 EXO_TEST(seedhub_result_nameless_falls_back_to_tth, {
 	struct adc_message* res = seed_hub_build_result(4, 9, SH_TTH, 1, "", 1, "");
 	char* fn = res ? adc_msg_get_named_argument(res, "FN") : NULL;

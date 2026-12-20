@@ -70,6 +70,7 @@ static const struct seed_cfg_key SEED_CONFIG_KEYS[] =
 	/* Client connections */
 	INT_KEY(seed_client_port,           1512, 1024, 65535),
 	STR_KEY(seed_client_bind_addr,      0, "any",               NULL),
+	BOOL_KEY(seed_udp_results,          1),
 
 	/* TLS on the transfer port. The defaults are the hub's, so an operator who
 	   knows uhub.conf does not have to learn a second set of cipher strings. */

@@ -98,6 +98,30 @@ static void seed_hub_schedule_retry(struct seed_hub* hub);
  * Client type helpers
  * ------------------------------------------------------------------------- */
 
+int seed_user_udp_target(const struct seed_user* user, const char** address, uint16_t* port)
+{
+	if (!user || !address || !port)
+		return 0;
+
+	/* IPv4 first, for the same reason the transfer address prefers it: a peer
+	   reachable over both is reachable over IPv4, and not every host is. */
+	if (user->udp_port4 && user->address4[0])
+	{
+		*address = user->address4;
+		*port = user->udp_port4;
+		return 1;
+	}
+
+	if (user->udp_port6 && user->address6[0])
+	{
+		*address = user->address6;
+		*port = user->udp_port6;
+		return 1;
+	}
+
+	return 0;
+}
+
 int seed_user_is_bot(const struct seed_user* user)
 {
 	return (user && (user->client_type & SEED_CT_BOT)) ? 1 : 0;
@@ -347,6 +371,7 @@ int seed_hub_parse_search(struct adc_message* msg, struct seed_search* out)
 	char* tth;
 	char* plain;
 	char* token;
+	char* key;
 	int ok;
 
 	if (!msg || !out)
@@ -398,6 +423,20 @@ int seed_hub_parse_search(struct adc_message* msg, struct seed_search* out)
 			seed_hub_copy_arg(out->token, sizeof(out->token), plain);
 		hub_free(plain);
 		hub_free(token);
+	}
+
+	/* The SUDP key, if any. One that is not a key costs the encryption, not
+	   the answer: the searcher still gets a plain URES. */
+	key = adc_msg_get_named_argument(msg, ADC_SCH_FLAG_SUDP_KEY);
+	if (key)
+	{
+		char* plain = adc_msg_unescape(key);
+		uint8_t raw[SEED_SUDP_KEY_LEN];
+
+		if (plain && seed_sudp_parse_key(plain, raw))
+			seed_hub_copy_arg(out->sudp_key, sizeof(out->sudp_key), plain);
+		hub_free(plain);
+		hub_free(key);
 	}
 
 	return 1;
@@ -748,18 +787,11 @@ static void seed_hub_result_path(char* out, size_t size, const char* name)
 	snprintf(out, size, "/%s/%s", SEED_SHARE_DIR, base);
 }
 
-struct adc_message* seed_hub_build_result(sid_t from, sid_t to, const char* tth, uint64_t size,
+/** The arguments a DRES and a URES share: everything after the addressing. */
+static void seed_hub_result_args(struct adc_message* res, const char* tth, uint64_t size,
 	const char* name, int slots, const char* token)
 {
-	struct adc_message* res;
 	char path[sizeof("/" SEED_SHARE_DIR "/") + SEED_NAME_MAX];
-
-	if (!seed_hub_tth_is_valid(tth))
-		return NULL;
-
-	res = adc_msg_construct_source_dest(ADC_CMD_DRES, from, to, 128 + SEED_TOKEN_MAX + MAX_NICK_LEN);
-	if (!res)
-		return NULL;
 
 	/* The name is user-supplied text on its way back onto the wire, so it is
 	   escaped like any other; a nameless entry is announced by its TTH. */
@@ -774,7 +806,46 @@ struct adc_message* seed_hub_build_result(sid_t from, sid_t to, const char* tth,
 	   here. */
 	if (token && *token)
 		adc_msg_add_named_argument_string(res, ADC_RES_FLAG_TOKEN, token);
+}
 
+struct adc_message* seed_hub_build_result(sid_t from, sid_t to, const char* tth, uint64_t size,
+	const char* name, int slots, const char* token)
+{
+	struct adc_message* res;
+
+	if (!seed_hub_tth_is_valid(tth))
+		return NULL;
+
+	res = adc_msg_construct_source_dest(ADC_CMD_DRES, from, to, 128 + SEED_TOKEN_MAX + MAX_NICK_LEN);
+	if (!res)
+		return NULL;
+
+	seed_hub_result_args(res, tth, size, name, slots, token);
+	return res;
+}
+
+struct adc_message* seed_hub_build_udp_result(const char* cid, const char* tth, uint64_t size,
+	const char* name, int slots, const char* token)
+{
+	struct adc_message* res;
+	size_t i;
+
+	if (!seed_hub_tth_is_valid(tth) || !cid || strlen(cid) != MAX_CID_LEN)
+		return NULL;
+
+	/* The CID is how the receiver knows who answered, so it has to be one. */
+	for (i = 0; i < MAX_CID_LEN; i++)
+	{
+		if (!is_valid_base32_char(cid[i]))
+			return NULL;
+	}
+
+	res = adc_msg_construct(ADC_CMD_URES, 128 + MAX_CID_LEN + SEED_TOKEN_MAX + MAX_NICK_LEN);
+	if (!res)
+		return NULL;
+
+	adc_msg_add_argument(res, cid);
+	seed_hub_result_args(res, tth, size, name, slots, token);
 	return res;
 }
 
@@ -1274,6 +1345,10 @@ static void seed_hub_on_user(struct seed_hub* hub, const struct ADC_user* adc_us
 	uhub_strlcpy(user.nick, adc_user->name, sizeof(user.nick));
 	uhub_strlcpy(user.address, adc_user->address, sizeof(user.address));
 	uhub_strlcpy(user.support, adc_user->support, sizeof(user.support));
+	uhub_strlcpy(user.address4, adc_user->address4, sizeof(user.address4));
+	uhub_strlcpy(user.address6, adc_user->address6, sizeof(user.address6));
+	user.udp_port4 = adc_user->udp_port4;
+	user.udp_port6 = adc_user->udp_port6;
 
 	/* SU decides whether a transfer with this peer can be encrypted, and it is
 	   not the peer's own claim that arrives here but whatever the hub chose to
@@ -1390,7 +1465,7 @@ static void seed_hub_on_search(struct seed_hub* hub, struct adc_message* msg)
 	}
 
 	from = seed_hub_sender(hub, msg->source, &fallback);
-	hub->cb.on_search(hub->ptr, from, search.tth, search.token);
+	hub->cb.on_search(hub->ptr, from, search.tth, search.token, search.sudp_key);
 }
 
 static void seed_hub_on_connect_req(struct seed_hub* hub, struct adc_message* msg)

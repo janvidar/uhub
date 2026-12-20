@@ -67,6 +67,7 @@ struct seed_config
 	/* Client connections: the seeder listens for transfers on its own port. */
 	int   seed_client_port;           /* 1024..65535, default 1512 */
 	char* seed_client_bind_addr;      /* default "any" */
+	int   seed_udp_results;           /* boolean, default 1: answer active searchers by UDP */
 
 	/*
 	 * TLS on the transfer port. The seeder accepts ADCS and plain ADC on the

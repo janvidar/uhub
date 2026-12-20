@@ -46,6 +46,7 @@
 #include "system.h"
 #include "adc/adctypes.h"
 #include "adc/sid.h"
+#include "seeder/udp.h"
 
 struct adc_message;
 struct seed_config;
@@ -116,6 +117,17 @@ struct seed_user
 	 * encrypted, and which revision of ADCS to name when asking for one.
 	 */
 	char support[SEED_SUPPORT_MAX];
+
+	/**
+	 * Where a search result can be sent by UDP: the I4/I6 the hub published,
+	 * each "" when absent, and the U4/U6 port the user advertised for it, 0
+	 * when none. A user with neither pair is passive for searches and is
+	 * answered through the hub.
+	 */
+	char address4[INET6_ADDRSTRLEN + 1];
+	char address6[INET6_ADDRSTRLEN + 1];
+	uint16_t udp_port4;
+	uint16_t udp_port6;
 };
 
 /**
@@ -190,8 +202,13 @@ struct seed_hub_callbacks
 	/** Chat. text is already unescaped. private_msg is 1 for a PM addressed to us. */
 	void (*on_chat)(void* ptr, const struct seed_user* from, const char* text, int private_msg);
 
-	/** A TTH search. tth is SEED_TTH_STR_LEN base32 chars; token may be "". */
-	void (*on_search)(void* ptr, const struct seed_user* from, const char* tth, const char* token);
+	/**
+	 * A TTH search. tth is SEED_TTH_STR_LEN base32 chars; token may be "".
+	 * sudp_key is the searcher's KY, already checked to be an SUDP key, or ""
+	 * when it sent none (or one that is not a key).
+	 */
+	void (*on_search)(void* ptr, const struct seed_user* from, const char* tth, const char* token,
+		const char* sudp_key);
 
 	/** CTM: the peer wants us to connect to it. */
 	void (*on_connect_req)(void* ptr, const struct seed_user* from, const char* protocol, uint16_t port, const char* token);
@@ -399,6 +416,7 @@ struct seed_search
 {
 	char tth[SEED_TTH_STR_LEN + 1];
 	char token[SEED_TOKEN_MAX + 1];   /** "" when the searcher sent no TO. */
+	char sudp_key[SEED_SUDP_KEY_STR_LEN + 1]; /** KY in base32; "" when absent or unusable. */
 };
 
 /** A CTM or RCM, as extracted from the wire. */
@@ -472,6 +490,17 @@ extern struct adc_message* seed_hub_build_result(sid_t from, sid_t to, const cha
 	const char* name, int slots, const char* token);
 
 /**
+ * Build the URES answering a search by UDP: the same arguments as the DRES,
+ * under "URES <cid>" instead of a source and a target SID, since a datagram
+ * carries no session. The caller owns the result.
+ *
+ * @return the message, or NULL if the TTH is not a base32 TTH or @p cid is
+ *         not a CID.
+ */
+extern struct adc_message* seed_hub_build_udp_result(const char* cid, const char* tth, uint64_t size,
+	const char* name, int slots, const char* token);
+
+/**
  * Read the seeder's PID from <cache_dir>/pid, generating and persisting one
  * (mode 0600) on first run.
  *
@@ -484,6 +513,15 @@ extern struct adc_message* seed_hub_build_result(sid_t from, sid_t to, const cha
  *         PID could be read or written.
  */
 extern int seed_hub_pid_load(const char* cache_dir, char* pid);
+
+/**
+ * Where a search result for @p user goes by UDP, if anywhere: its I4 and U4
+ * when it published both, otherwise its I6 and U6.
+ *
+ * @return 1 with @p address and @p port set, 0 when the user is passive for
+ *         searches and must be answered through the hub.
+ */
+extern int seed_user_udp_target(const struct seed_user* user, const char** address, uint16_t* port);
 
 /** Convenience predicates over seed_user::client_type. */
 extern int seed_user_is_bot(const struct seed_user* user);
