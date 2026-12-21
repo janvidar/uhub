@@ -1614,7 +1614,16 @@ static void cc_read_event(struct seed_cc_connection* b, struct net_connection* c
 		return;
 	}
 	if (bytes == 0)
-		return; /* EWOULDBLOCK/EINTR -- wait for more */
+	{
+		/*
+		 * Nothing to read (EWOULDBLOCK/EINTR), but this is still the moment to
+		 * ask again for what we want. The READ that ends a TLS handshake
+		 * arrives with only read interest left -- the TLS layer resets it --
+		 * so a CSUP queued while we dialled would otherwise never be written.
+		 */
+		cc_update_events(b);
+		return;
+	}
 
 	b->line_len += (size_t) bytes;
 	net_con_set_timeout(con, SEED_CC_TIMEOUT);

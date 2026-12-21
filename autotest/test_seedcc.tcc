@@ -15,6 +15,7 @@
 #include "seeder/grant.h"
 #include "util/memory.h"
 #include "util/tth.h"
+#include <openssl/ssl.h>
 
 /*
  * The seeder's ADC client-to-client transfer module (seeder/cc.c) and the grant
@@ -2359,6 +2360,101 @@ EXO_TEST(seedcc_active_refuses_unexpected_cid, {
 
 	scc_close_connection();
 	return refused;
+});
+
+/*
+ * The same dial over TLS, with the test as the peer that asked for ADCS. The
+ * CSUP is queued while the handshake is still running, and has to go out once
+ * it is done. It used not to: the TLS layer drops the write interest when the
+ * handshake completes, the READ that follows found nothing to read, and the
+ * CSUP sat in the queue until the idle timeout. That is how an active QuickDC
+ * downloading from the seeder hung after a perfectly good handshake.
+ */
+static int scc_tls_pump_accept(SSL* ssl)
+{
+	time_t deadline = time(NULL) + SCC_DEADLINE;
+
+	while (time(NULL) < deadline)
+	{
+		int ret = SSL_accept(ssl);
+		int err;
+
+		if (ret == 1)
+			return 1;
+		err = SSL_get_error(ssl, ret);
+		if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE)
+			return 0;
+		net_backend_process();
+	}
+	return 0;
+}
+
+/* Read up to a newline from @p ssl, pumping the seeder's loop meanwhile. */
+static int scc_tls_read_line(SSL* ssl, char* out, size_t size)
+{
+	size_t len = 0;
+	time_t deadline = time(NULL) + 5;
+
+	while (time(NULL) < deadline && len + 1 < size)
+	{
+		int got = SSL_read(ssl, out + len, 1);
+
+		if (got == 1)
+		{
+			if (out[len] == '\n')
+			{
+				out[len] = '\0';
+				return 1;
+			}
+			len++;
+			continue;
+		}
+		if (SSL_get_error(ssl, got) != SSL_ERROR_WANT_READ)
+			return 0;
+		net_backend_process();
+	}
+	return 0;
+}
+
+EXO_TEST(seedcc_active_tls_sends_csup_after_handshake, {
+	char line[512];
+	SSL_CTX* sctx = NULL;
+	SSL* ssl = NULL;
+	int ok = 0;
+	scc_reset();
+
+	scc_policy.tls_version = "1.2";
+	scc_policy.tls_ciphersuite = "DEFAULT";
+	scc_policy.tls_ciphersuites = "";
+
+	sctx = SSL_CTX_new(TLS_server_method());
+	if (!sctx
+		|| SSL_CTX_use_certificate_file(sctx, UHUB_TEST_DIR "/tls-test-cert.pem", SSL_FILETYPE_PEM) != 1
+		|| SSL_CTX_use_PrivateKey_file(sctx, UHUB_TEST_DIR "/tls-test-key.pem", SSL_FILETYPE_PEM) != 1)
+		goto out;
+
+	if (!seed_cc_connect_to_peer(&scc_policy, &scc_peer, "ADCS/1.0", scc_listen_port, SCC_TOKEN))
+		goto out;
+	if (!scc_accept_dial())
+		goto out;
+
+	ssl = SSL_new(sctx);
+	if (!ssl || SSL_set_fd(ssl, scc_fd) != 1 || !scc_tls_pump_accept(ssl))
+		goto out;
+
+	/* Nothing from us yet: the seeder dialled, so it has to speak first. */
+	ok = scc_tls_read_line(ssl, line, sizeof(line)) && strncmp(line, "CSUP ", 5) == 0;
+
+out:
+	if (ssl)
+		SSL_free(ssl);
+	if (sctx)
+		SSL_CTX_free(sctx);
+	scc_close_connection();
+	scc_policy.tls_version = NULL;
+	scc_policy.tls_ciphersuite = NULL;
+	scc_policy.tls_ciphersuites = NULL;
+	return ok;
 });
 
 /* A dial is refused outright when even the hub's address for the peer is
