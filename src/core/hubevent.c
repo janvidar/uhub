@@ -83,6 +83,10 @@ void on_login_success(struct hub_info* hub, struct hub_user* u)
 	plugin_log_user_login_success(hub, u);
 	hub->metrics.logins++;
 
+	/* HIS0: the time the login named is for the plugins greeting this login --
+	   the history replayed, the welcome left out -- and for nothing after. */
+	u->history_since = 0;
+
 	/* reset timeout -- guard against a disconnect triggered while routing above
 	   (e.g. a send-queue overflow), which clears u->connection. */
 	if (u->connection)

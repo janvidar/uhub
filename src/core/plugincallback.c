@@ -21,7 +21,9 @@
 #include "util/list.h"
 #include "util/memory.h"
 #include "adc/message.h"
+#include "network/backend.h"
 #include "network/tls.h"
+#include "util/misc.h"
 #include "core/auth.h"
 #include "core/commands.h"
 #include "core/config.h"
@@ -726,6 +728,103 @@ static const char* cbfunc_get_tls_version(struct plugin_handle* plugin, struct p
 	return net_ssl_get_tls_version(huser->connection);
 }
 
+static int cbfunc_user_supports_history(struct plugin_handle* plugin, struct plugin_user* user)
+{
+	(void) plugin;
+	return user && user_flag_get(as_hub_user(user), feature_his0) ? 1 : 0;
+}
+
+static time_t cbfunc_get_user_history_since(struct plugin_handle* plugin, struct plugin_user* user)
+{
+	(void) plugin;
+	if (!user || !user_flag_get(as_hub_user(user), feature_his0))
+		return 0;
+	return as_hub_user(user)->history_since;
+}
+
+static int cbfunc_send_history_line(struct plugin_handle* plugin, struct plugin_user* user, time_t when, const char* nick, const char* cid, const char* message, int flags)
+{
+	struct hub_info* hub = plugin_get_hub(plugin);
+	struct hub_user* to;
+	struct adc_message* command;
+	char* text;
+	char* who;
+
+	if (!user || !message || !nick)
+		return 0;
+	to = as_hub_user(user);
+	if (!user_flag_get(to, feature_his0))
+		return 0;
+
+	text = adc_msg_escape(message);
+	who = adc_msg_escape(nick);
+	if (!text || !who)
+	{
+		hub_free(text);
+		hub_free(who);
+		return 0;
+	}
+
+	command = adc_msg_construct(ADC_CMD_IMSG, strlen(text) + strlen(who) + (cid ? strlen(cid) : 0) + 64);
+	if (!command)
+	{
+		hub_free(text);
+		hub_free(who);
+		return 0;
+	}
+
+	adc_msg_add_argument(command, text);
+	adc_msg_add_timestamp(command, when);
+	adc_msg_add_named_argument(command, ADC_MSG_FLAG_NICK, who);
+	/* A client ID is base32, and anything else in its place is not one. */
+	if (cid && *cid && strspn(cid, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == strlen(cid))
+		adc_msg_add_named_argument(command, ADC_MSG_FLAG_CID, cid);
+	if (flags & PLUGIN_CHAT_ACTION)
+		adc_msg_add_named_argument(command, ADC_MSG_FLAG_ACTION, "1");
+	if ((flags & PLUGIN_CHAT_RICH_TEXT) && hub->config->chat_rich_text && user_flag_get(to, feature_rtf0))
+		adc_msg_add_named_argument(command, ADC_MSG_FLAG_RICH_TEXT, "1");
+	adc_msg_add_named_argument(command, ADC_MSG_FLAG_HISTORY, "1");
+
+	route_to_user(hub, to, command);
+	adc_msg_free(command);
+	hub_free(text);
+	hub_free(who);
+	return 1;
+}
+
+static int cbfunc_send_history_end(struct plugin_handle* plugin, struct plugin_user* user, size_t count, int gap)
+{
+	struct hub_info* hub = plugin_get_hub(plugin);
+	struct hub_user* to;
+	struct adc_message* command;
+	const char* value;
+
+	if (!user)
+		return 0;
+	to = as_hub_user(user);
+	if (!user_flag_get(to, feature_his0))
+		return 0;
+
+	command = adc_msg_construct(ADC_CMD_IHIS, 40);
+	if (!command)
+		return 0;
+
+	value = uhub_ulltoa((uint64_t) count);
+	adc_msg_add_named_argument(command, ADC_HIS_FLAG_COUNT, value ? value : "0");
+	if (gap)
+		adc_msg_add_named_argument(command, ADC_HIS_FLAG_GAP, "1");
+
+	route_to_user(hub, to, command);
+	adc_msg_free(command);
+	return 1;
+}
+
+static time_t cbfunc_get_time(struct plugin_handle* plugin)
+{
+	(void) plugin;
+	return net_get_time();
+}
+
 static char* cbfunc_get_hub_name(struct plugin_handle* plugin)
 {
 	struct hub_info* hub = plugin_get_hub(plugin);
@@ -817,6 +916,11 @@ void plugin_register_callback_functions(struct plugin_handle* handle)
 	handle->hub.get_description = cbfunc_get_hub_description;
 	handle->hub.set_description = cbfunc_set_hub_description;
 	handle->hub.get_tls_version = cbfunc_get_tls_version;
+	handle->hub.user_supports_history = cbfunc_user_supports_history;
+	handle->hub.get_user_history_since = cbfunc_get_user_history_since;
+	handle->hub.send_history_line = cbfunc_send_history_line;
+	handle->hub.send_history_end = cbfunc_send_history_end;
+	handle->hub.get_time = cbfunc_get_time;
 }
 
 void plugin_unregister_callback_functions(struct plugin_handle* handle)

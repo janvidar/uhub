@@ -64,6 +64,7 @@ enum user_flags
 	feature_hbri = 0x00000800,	  /** HBRI: Hybrid IPv4/IPv6 connectivity */
 	feature_rtf0 = 0x00001000,	  /** RTF0: Client understands rich text formatted messages (RT1) */
 	feature_adc0 = 0x00002000,	  /** ADC0: ADCS, as the draft named it (see adcs_translate) */
+	feature_his0 = 0x00004000,	  /** HIS0: chat history replay -- offered, and kept only where the hub announced it back */
 	flag_dirty = 0x00100000,	  /** Queued for a deferred write; present in hub->write_queue. */
 	flag_hbri_want = 0x00200000,  /** Client signalled second-family connectivity in its login INF */
 	flag_flood = 0x00400000,	  /** User has been notified about flooding. */
@@ -133,6 +134,7 @@ struct hub_user
 	struct linked_list *feature_cast;  /** Features supported by feature cast */
 	struct linked_list *bbs_subs;      /** BBS0: struct bbs_subscription*, one per subscribed board. NULL until the first HBBL. */
 	time_t bbs_last_post;              /** BBS0: when this session last had a post accepted, for the posting rate limit. */
+	time_t history_since;              /** HIS0: the HT of the login INF -- the hub time this client has read main chat up to -- or 0 for none. */
 	struct adc_message *info;		   /** ADC 'INF' message (broadcasted to everyone joining the hub) */
 	struct hub_info *hub;			   /** The hub instance this user belong to */
 	struct hub_link *origin_link;	   /** NULL for a local user; the owning link for a remote user learned over federation. */

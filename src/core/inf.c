@@ -1038,10 +1038,39 @@ static int check_registered_users_only(struct hub_info* hub, struct hub_user* us
 	return 0;
 }
 
+/*
+ * HIS0's HT is between the client and this hub: how far into main chat it has
+ * read, which no one else is told. Read from the login INF only, and only where
+ * HIS0 was agreed; taken out of every INF either way, before it can be relayed.
+ */
+static void take_history_time(struct hub_user* user, struct adc_message* cmd)
+{
+	char* value;
+	time_t now;
+
+	if (!adc_msg_has_named_argument(cmd, ADC_INF_FLAG_HISTORY_TIME))
+		return;
+
+	value = adc_msg_get_named_argument(cmd, ADC_INF_FLAG_HISTORY_TIME);
+	adc_msg_remove_named_argument(cmd, ADC_INF_FLAG_HISTORY_TIME);
+
+	if (value && user_is_connecting(user) && user_flag_get(user, feature_his0)
+		&& *value && strlen(value) <= 19 && strspn(value, "0123456789") == strlen(value))
+	{
+		/* One from the future is not a time this hub could have said anything at. */
+		unsigned long long at = strtoull(value, NULL, 10);
+		now = net_get_time();
+		if (now > 0 && at <= (unsigned long long) now)
+			user->history_since = (time_t) at;
+	}
+	hub_free(value);
+}
+
 int hub_handle_info_common(struct hub_user* user, struct adc_message* cmd)
 {
 	/* Remove server restricted flags */
 	remove_server_restricted_flags(cmd);
+	take_history_time(user, cmd);
 
 	/*
 	 * ADCS in the support cast advertises that the client accepts TLS

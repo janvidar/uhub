@@ -52,6 +52,8 @@ typedef uint32_t fourcc_t;
 #define ADC_EXT_RTF0 "RTF0"
 #define ADC_EXT_ADCS "ADCS" /* ADC-EXT: encrypted client-to-client connections */
 #define ADC_EXT_ADC0 "ADC0" /* the same extension, as its draft named it */
+#define ADC_EXT_HIS0 "HIS0" /* HIS0: chat history replay. Hub feature only, and
+                               announced only to a client that offered it. */
 #define ADC_EXT_BBS0 "BBS0" /* BBS0: bulletin boards. Hub feature only -- it is
                                never a flag in the INF "SU" field, since no
                                client ever sends a bulletin to another. */
@@ -76,6 +78,7 @@ typedef uint32_t fourcc_t;
 #define ADC_CMD_ISTA FOURCC('I', 'S', 'T', 'A')
 #define ADC_CMD_IINF FOURCC('I', 'I', 'N', 'F')
 #define ADC_CMD_IMSG FOURCC('I', 'M', 'S', 'G')
+#define ADC_CMD_IHIS FOURCC('I', 'H', 'I', 'S') /* HIS0: end of a replay */
 #define ADC_CMD_IQUI FOURCC('I', 'Q', 'U', 'I')
 
 /* Handshake and login/passwordstuff */
@@ -217,6 +220,14 @@ typedef uint32_t fourcc_t;
   "RT" /* RTF0: "1" = message is rich text formatted */
 #define ADC_MSG_FLAG_TIMESTAMP                                                 \
   "TS" /* time the hub relayed the message, in seconds since the Unix epoch */
+#define ADC_MSG_FLAG_HISTORY "HI" /* HIS0: "1" = replayed from history */
+#define ADC_MSG_FLAG_NICK "NI"    /* HIS0: who said a replayed line */
+#define ADC_MSG_FLAG_CID "ID"     /* HIS0: their client ID */
+#define ADC_INF_FLAG_HISTORY_TIME                                              \
+  "HT" /* HIS0: hub time of the newest main-chat line the client holds; first \
+          INF only, and never relayed */
+#define ADC_HIS_FLAG_COUNT "CT" /* HIS0: lines replayed */
+#define ADC_HIS_FLAG_GAP "GP"   /* HIS0: "1" = history did not reach back to HT */
 
 /* BBS0 named parameters.
  *

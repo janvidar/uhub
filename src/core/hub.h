@@ -236,6 +236,12 @@ extern int  hub_handle_info_check_cid(struct hub_info* hub, struct hub_user* u, 
 extern void hub_send_support(struct hub_info* hub, struct hub_user* u);
 
 /**
+ * Whether this hub can speak HIS0: it stamps main chat with its own time, and a
+ * history plugin keeps the lines.
+ */
+extern int hub_history_is_available(struct hub_info* hub);
+
+/**
  * Send a message assigning a SID for a user.
  * This is only sent after hub_send_support() during initial handshake.
  */

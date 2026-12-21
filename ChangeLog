@@ -3,6 +3,8 @@ Incompatible changes (action required beyond replacing the binaries):
 - Plugins must be rebuilt against plugin API 9 (minimum 9). struct
   plugin_funcs gained auth_list_users, which moves the hub function table that
   follows it in struct plugin_handle. Older plugins are refused at load.
+  API 10 then appended HIS0 functions to the end of the hub table, which a
+  v9 plugin never reads, so v9 plugins still load.
 - Building with zig now needs zig 0.17.0 or newer.
 - A backslash in uhub.conf, the messages file or users.conf may only escape
   another backslash, "#" or a double quote. Any other backslash was dropped
@@ -64,6 +66,14 @@ Incompatible changes (action required beyond replacing the binaries):
   MEMORY_DEBUG allocator is gone.
 
 New features:
+- HIS0, chat history replay: a client that offers it and comes back says when
+  it last heard from the hub, and is sent only what it missed, a line per
+  message with who said it, /me and rich text kept, then IHIS -- with GP1
+  when the history no longer reaches back that far. mod_welcome leaves out a
+  motd it has already seen (again=N days, default 7). Offered only to clients
+  that ask, with mod_chat_history loaded and chat_timestamps on; everyone
+  else is greeted as before. mod_chat_history's database gains columns, added
+  in place.
 - uhub-seeder, a separate daemon that keeps content posted in chat available
   after its poster leaves: it logs in as a registered bot, fetches what chat
   magnets point to, verifies it against the TTH and answers searches for it

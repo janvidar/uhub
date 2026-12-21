@@ -26,7 +26,7 @@
 #include "util/credentials.h"
 #include "network/ipcalc.h"
 
-#define PLUGIN_API_VERSION 9
+#define PLUGIN_API_VERSION 10
 
 /* Oldest plugin ABI the current hub still accepts. Version 8 made struct
    plugin_user opaque, which retired the guarantee that its layout mirrors the
@@ -34,7 +34,9 @@
    struct plugin_funcs; struct plugin_handle carries the hub table after that
    one, so growing it moves every hub.* function an older plugin would call.
    Either way an older plugin would read garbage rather than fail -- hence the
-   floor moves with the version, and plugins must be rebuilt. */
+   floor moves with the version, and plugins must be rebuilt. Version 10 only
+   appended to the end of the hub table (HIS0), which a v9 plugin never reads,
+   so the floor stays. */
 #define PLUGIN_API_VERSION_MIN 9
 
 struct plugin_handle;
@@ -83,6 +85,10 @@ enum plugin_flood_type
 	flood_type_update,      /* Too many INF updates. */
 	flood_type_extras,      /* Too many of everything else (handshake, commands, ...). */
 };
+
+/* The flags of on_user_chat_message: what a line of main chat was. */
+#define PLUGIN_CHAT_ACTION    0x01 /* a /me (ME1) */
+#define PLUGIN_CHAT_RICH_TEXT 0x02 /* rich text (RT1), as the hub allows it */
 
 struct auth_info
 {

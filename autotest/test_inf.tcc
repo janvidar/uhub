@@ -779,3 +779,57 @@ EXO_TEST(inf_nat_hbri_ipv6_primary_not_challenged, {
 	inf_nat_hbri_end();
 	return ok;
 });
+
+/* HIS0's HT: taken out of every INF before it can be relayed, and kept from the
+   login INF only where HIS0 was agreed and the time is one the hub has seen. */
+static int inf_history_time(const char* ht, int agreed, int state, time_t* kept)
+{
+	char line[256];
+	struct adc_message* msg;
+	int stripped;
+
+	inf_reset();
+	user_set_state(inf_user, state);
+	if (agreed)
+		user_flag_set(inf_user, feature_his0);
+
+	snprintf(line, sizeof(line), "BINF AAAB NIFriend HT%s\n", ht);
+	msg = adc_msg_parse_verify(inf_user, line, strlen(line));
+	if (!msg)
+		return 0;
+	hub_handle_info_common(inf_user, msg);
+	stripped = !adc_msg_has_named_argument(msg, "HT");
+	adc_msg_free(msg);
+	*kept = inf_user->history_since;
+	return stripped;
+}
+
+EXO_TEST(inf_his0_time_is_kept_and_stripped, {
+	time_t kept = 0;
+	return inf_history_time("1700000000", 1, state_identify, &kept) && kept == 1700000000;
+});
+
+EXO_TEST(inf_his0_time_not_agreed_is_stripped_only, {
+	time_t kept = 0;
+	return inf_history_time("1700000000", 0, state_identify, &kept) && kept == 0;
+});
+
+EXO_TEST(inf_his0_time_after_login_is_stripped_only, {
+	time_t kept = 0;
+	return inf_history_time("1700000000", 1, state_normal, &kept) && kept == 0;
+});
+
+EXO_TEST(inf_his0_time_not_a_number_or_future_is_ignored, {
+	time_t kept = 0;
+	if (!inf_history_time("17x0", 1, state_identify, &kept) || kept)
+		return 0;
+	if (!inf_history_time("99999999999", 1, state_identify, &kept) || kept)
+		return 0;
+	return inf_history_time("-5", 1, state_identify, &kept) && kept == 0;
+});
+
+EXO_TEST(inf_his0_is_a_known_feature, {
+	inf_reset();
+	user_support_add(inf_user, FOURCC('H','I','S','0'));
+	return user_flag_get(inf_user, feature_his0) != 0;
+});

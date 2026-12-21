@@ -18,6 +18,7 @@
  */
 
 #include "system.h"
+#include <sys/stat.h>
 #include "util/cbuffer.h"
 #include "util/memory.h"
 #include "network/ipcalc.h"
@@ -36,6 +37,8 @@ struct welcome_data
 	char* rules_file;
 	char* rules;
 	int rtf0; /* send the motd/rules as rich text (RTF0) where supported */
+	time_t motd_changed; /* when the motd file was last changed, as read */
+	int again_days;      /* HIS0: show a returning user the motd again after this long away */
 	struct plugin_command_handle* cmd_motd;
 	struct plugin_command_handle* cmd_rules;
 };
@@ -64,7 +67,9 @@ static char* read_file(const char* filename)
 
 int read_motd(struct welcome_data* data)
 {
+	struct stat st;
 	data->motd = read_file(data->motd_file);
+	data->motd_changed = stat(data->motd_file, &st) == 0 ? st.st_mtime : time(NULL);
 	return !!data->motd;
 }
 
@@ -103,6 +108,8 @@ static struct welcome_data* parse_config(const char* line, struct plugin_handle*
 	if (!data)
 		return 0;
 
+	data->again_days = 7;
+
 	while (token)
 	{
 		struct cfg_settings* setting = cfg_settings_split(token);
@@ -138,6 +145,17 @@ static struct welcome_data* parse_config(const char* line, struct plugin_handle*
 
 			data->cmd_rules = hub_malloc_zero(sizeof(struct plugin_command_handle));
 			PLUGIN_COMMAND_INITIALIZE(data->cmd_rules, plugin, "rules", "", auth_cred_guest, command_handler_rules, "Show the hub rules.");
+		}
+		else if (strcmp(cfg_settings_get_key(setting), "again") == 0)
+		{
+			const char* value = cfg_settings_get_value(setting);
+			if (!value || !*value || strspn(value, "0123456789") != strlen(value) || strlen(value) > 5)
+			{
+				set_error_message(plugin, "Unable to parse the again parameter (days).");
+				cfg_settings_free(setting);
+				goto cleanup_parse_error;
+			}
+			data->again_days = uhub_atoi(value);
 		}
 		else if (strcmp(cfg_settings_get_key(setting), "rtf0") == 0)
 		{
@@ -297,9 +315,37 @@ static void send_rules(struct plugin_handle* plugin, struct plugin_user* user)
 		send_welcome_text(plugin, user, data->rules);
 }
 
+/*
+ * HIS0: a user coming back that named in its login when it last heard from the
+ * hub has been shown the motd, unless it changed since, or the user has been
+ * away longer than 'again' days (0: show it every time).
+ */
+static int motd_seen(struct plugin_handle* plugin, struct plugin_user* user)
+{
+	struct welcome_data* data = (struct welcome_data*) plugin->ptr;
+	time_t since;
+	time_t now;
+
+	if (!plugin->hub.user_supports_history || !plugin->hub.get_user_history_since)
+		return 0;
+	if (!plugin->hub.user_supports_history(plugin, user))
+		return 0;
+
+	since = plugin->hub.get_user_history_since(plugin, user);
+	if (since <= 0 || !data->again_days)
+		return 0;
+
+	now = plugin->hub.get_time ? plugin->hub.get_time(plugin) : time(NULL);
+	if (now - since > (time_t) data->again_days * 24 * 60 * 60)
+		return 0;
+
+	return data->motd_changed < since;
+}
+
 static void on_user_login(struct plugin_handle* plugin, struct plugin_user* user)
 {
-	send_motd(plugin, user);
+	if (!motd_seen(plugin, user))
+		send_motd(plugin, user);
 }
 
 static int command_handler_motd(struct plugin_handle* plugin, struct plugin_user* user, struct plugin_command* cmd)

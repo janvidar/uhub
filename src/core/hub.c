@@ -612,7 +612,24 @@ int hub_handle_chat_message(struct hub_info* hub, struct hub_user* u, struct adc
 
 		if (broadcast)
 		{
-			plugin_log_chat_message(hub, u, message_decoded, 0);
+			/* What the line was, for whatever keeps it: a /me, and rich text as
+			   far as anyone on this hub is shown it as such. */
+			int flags = 0;
+			if (adc_msg_has_named_argument(cmd, ADC_MSG_FLAG_ACTION))
+			{
+				char* me = adc_msg_get_named_argument(cmd, ADC_MSG_FLAG_ACTION);
+				if (me && !strcmp(me, "1"))
+					flags |= PLUGIN_CHAT_ACTION;
+				hub_free(me);
+			}
+			if (hub->config->chat_rich_text && adc_msg_has_named_argument(cmd, ADC_MSG_FLAG_RICH_TEXT))
+			{
+				char* rt = adc_msg_get_named_argument(cmd, ADC_MSG_FLAG_RICH_TEXT);
+				if (rt && !strcmp(rt, "1"))
+					flags |= PLUGIN_CHAT_RICH_TEXT;
+				hub_free(rt);
+			}
+			plugin_log_chat_message(hub, u, message_decoded, flags);
 			hub->metrics.chat_messages++;
 		}
 		else if (private_msg)
@@ -626,12 +643,47 @@ int hub_handle_chat_message(struct hub_info* hub, struct hub_user* u, struct adc
 	return ret;
 }
 
+int hub_history_is_available(struct hub_info* hub)
+{
+	/* HIS0 asks for every line of main chat to carry the hub's TS, which is what
+	   a returning client names back in HT; and something has to keep the lines. */
+	return hub->config->chat_timestamps && plugin_is_loaded(hub, "mod_chat_history");
+}
+
 void hub_send_support(struct hub_info* hub, struct hub_user* u)
 {
-	if (user_is_connecting(u) || user_is_logged_in(u))
+	struct adc_message* support;
+
+	if (!user_is_connecting(u) && !user_is_logged_in(u))
+		return;
+
+	/* HIS0 changes what the hub sends at login -- no welcome text already seen,
+	   history a line at a time -- so it is announced only to a client that
+	   offered it, and the shared ISUP everyone else gets stays as it was. What a
+	   client offered and was not answered with is not agreed. */
+	if (!user_flag_get(u, feature_his0))
 	{
 		route_to_user(hub, u, hub->command_support);
+		return;
 	}
+
+	if (!hub_history_is_available(hub))
+	{
+		user_flag_unset(u, feature_his0);
+		route_to_user(hub, u, hub->command_support);
+		return;
+	}
+
+	support = adc_msg_copy(hub->command_support);
+	if (!support || adc_msg_add_argument(support, ADC_SUP_FLAG_ADD ADC_EXT_HIS0) < 0)
+	{
+		adc_msg_free(support);
+		user_flag_unset(u, feature_his0);
+		route_to_user(hub, u, hub->command_support);
+		return;
+	}
+	route_to_user(hub, u, support);
+	adc_msg_free(support);
 }
 
 

@@ -1,6 +1,7 @@
 #include "system.h"
 #include "plugin_api/handle.h"
 #include "plugin_api/command_api.h"
+#include <sqlite3.h>
 
 /*
  * Unit tests for the mod_chat_history plugin.
@@ -89,9 +90,66 @@ static struct plugin_command_arg_data* mch_command_arg_next(struct plugin_handle
 	return arg;
 }
 
+/*
+ * HIS0, as the hub would offer it: whether this user agreed, the time its login
+ * named, the hub's clock, and what was replayed to it -- a line each, and the
+ * IHIS after.
+ */
+static int mch_his0;
+static time_t mch_since;
+static time_t mch_now;
+static char mch_replayed[16384];
+static size_t mch_end_count;
+static int mch_end_gap;
+static int mch_ends;
+
+static const char* mch_get_cid(struct plugin_handle* p, struct plugin_user* u)
+{
+	(void) p; (void) u; return "AL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CE";
+}
+
+static int mch_supports_history(struct plugin_handle* p, struct plugin_user* u)
+{
+	(void) p; (void) u; return mch_his0;
+}
+
+static time_t mch_get_since(struct plugin_handle* p, struct plugin_user* u)
+{
+	(void) p; (void) u; return mch_since;
+}
+
+static time_t mch_get_time(struct plugin_handle* p)
+{
+	(void) p; return mch_now ? mch_now : time(NULL);
+}
+
+static int mch_send_line(struct plugin_handle* p, struct plugin_user* u, time_t when, const char* nick, const char* cid, const char* message, int flags)
+{
+	size_t used = strlen(mch_replayed);
+	(void) p; (void) u;
+	snprintf(mch_replayed + used, sizeof(mch_replayed) - used, "%lld|%s|%s|%d|%s\n",
+		(long long) when, nick, cid ? cid : "", flags, message);
+	return 1;
+}
+
+static int mch_send_end(struct plugin_handle* p, struct plugin_user* u, size_t count, int gap)
+{
+	(void) p; (void) u;
+	mch_end_count = count;
+	mch_end_gap = gap;
+	mch_ends++;
+	return 1;
+}
+
 static void mch_wire(struct plugin_handle* plugin)
 {
 	memset(plugin, 0, sizeof(*plugin));
+	plugin->hub.get_user_cid = mch_get_cid;
+	plugin->hub.user_supports_history = mch_supports_history;
+	plugin->hub.get_user_history_since = mch_get_since;
+	plugin->hub.get_time = mch_get_time;
+	plugin->hub.send_history_line = mch_send_line;
+	plugin->hub.send_history_end = mch_send_end;
 	plugin->hub.get_user_nick = mch_get_nick;
 	plugin->hub.send_message = mch_send_message;
 	plugin->hub.command_add = mch_command_add;
@@ -108,6 +166,9 @@ static int mch_start(const char* config)
 		mod_chat_history_unregister(&mch_plugin);
 	mch_cmd_history = NULL;
 	mch_cmd_cleanup = NULL;
+	mch_his0 = 0;
+	mch_since = 0;
+	mch_now = 0;
 	mch_wire(&mch_plugin);
 	return mod_chat_history_register(&mch_plugin, config) == 0
 		&& mch_cmd_history != NULL;
@@ -346,4 +407,157 @@ EXO_TEST(mch_login_silent_when_disabled, {
 	mch_sent[0] = '\0';
 	mch_plugin.funcs.on_user_login(&mch_plugin, mch_as_puser(&mch_alice));
 	return mch_sent[0] == '\0';
+});
+
+/* ---- HIS0 ---- */
+
+/* Said by Alice at the given hub time, with the given PLUGIN_CHAT_* flags. */
+static void mch_say_at(time_t when, const char* message, int flags)
+{
+	mch_now = when;
+	mch_plugin.funcs.on_user_chat_message(&mch_plugin, mch_as_puser(&mch_alice), message, flags);
+}
+
+/* Alice logs in again, speaking HIS0 and naming 'since'. */
+static void mch_login_his0(time_t since)
+{
+	mch_his0 = 1;
+	mch_since = since;
+	mch_sent[0] = '\0';
+	mch_replayed[0] = '\0';
+	mch_end_count = 0;
+	mch_end_gap = 0;
+	mch_ends = 0;
+	mch_plugin.funcs.on_user_login(&mch_plugin, mch_as_puser(&mch_alice));
+}
+
+/* Started with the hub clock at 'now', which is where the history begins. */
+static int mch_start_at(const char* config, time_t now)
+{
+	if (!mch_start(config))
+		return 0;
+	mch_now = now;
+	mod_chat_history_unregister(&mch_plugin);
+	mch_wire(&mch_plugin);
+	mch_cmd_history = NULL;
+	return mod_chat_history_register(&mch_plugin, config) == 0 && mch_cmd_history != NULL;
+}
+
+/* Coming back: only what was said from the time named on, a line each with when,
+   by whom and what it was, then IHIS -- and not the composed block. */
+EXO_TEST(mch_his0_replays_only_what_was_missed, {
+	if (!mch_start_at("", 900))
+		return 0;
+	mch_say_at(1000, "seen already", 0);
+	mch_say_at(1010, "said in the second it left", 0);
+	mch_say_at(1020, "waves", PLUGIN_CHAT_ACTION);
+	mch_say_at(1030, "**bold**", PLUGIN_CHAT_RICH_TEXT);
+	mch_login_his0(1010);
+
+	return mch_sent[0] == '\0'
+		&& mch_ends == 1 && mch_end_count == 3 && !mch_end_gap
+		&& !strcmp(mch_replayed,
+			"1010|Alice|AL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CE|0|said in the second it left\n"
+			"1020|Alice|AL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CE|1|waves\n"
+			"1030|Alice|AL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CE|2|**bold**\n");
+});
+
+/* A newcomer that speaks HIS0 is sent what a newcomer is shown, as lines, in order. */
+EXO_TEST(mch_his0_newcomer_gets_the_most_recent_lines, {
+	if (!mch_start_at("history_connect=2", 900))
+		return 0;
+	mch_say_at(1000, "one", 0);
+	mch_say_at(1000, "two", 0);
+	mch_say_at(1000, "three", 0);
+	mch_login_his0(0);
+
+	return mch_sent[0] == '\0' && mch_end_count == 2 && !mch_end_gap
+		&& strstr(mch_replayed, "|two\n") && strstr(mch_replayed, "|three\n")
+		&& strstr(mch_replayed, "|two\n") < strstr(mch_replayed, "|three\n")
+		&& !strstr(mch_replayed, "|one\n");
+});
+
+/* IHIS ends every HIS0 login, with nothing to send and history_connect=0 alike. */
+EXO_TEST(mch_his0_always_ends_with_ihis, {
+	if (!mch_start_at("history_connect=0", 900))
+		return 0;
+	mch_say_at(1000, "unseen", 0);
+	mch_login_his0(0);
+	if (mch_ends != 1 || mch_end_count != 0 || mch_replayed[0])
+		return 0;
+	mch_login_his0(2000);
+	return mch_ends == 1 && mch_end_count == 0 && !mch_end_gap;
+});
+
+/* Away since before the history began, or before a line it let go: a gap. */
+EXO_TEST(mch_his0_gap_before_the_history_reaches, {
+	if (!mch_start_at("history_max=2", 1000))
+		return 0;
+	mch_login_his0(500);
+	if (!mch_end_gap)
+		return 0;
+
+	mch_say_at(1001, "a", 0);
+	mch_say_at(1002, "b", 0);
+	mch_login_his0(1000);
+	if (mch_end_gap || mch_end_count != 2)
+		return 0;
+
+	mch_say_at(1003, "c", 0); /* lets go of "a" */
+	mch_login_his0(1000);
+	if (!mch_end_gap || mch_end_count != 2)
+		return 0;
+	mch_login_his0(1002);
+	return !mch_end_gap && mch_end_count == 2;
+});
+
+/* !historycleanup lets go of everything, and says so to anyone away before it. */
+EXO_TEST(mch_his0_cleanup_is_a_gap, {
+	struct plugin_command cmd;
+	if (!mch_start_at("", 1000))
+		return 0;
+	mch_say_at(1100, "gone soon", 0);
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.prefix = "historycleanup";
+	mch_now = 1200;
+	mch_cmd_cleanup->handler(&mch_plugin, mch_as_puser(&mch_alice), &cmd);
+	mch_login_his0(1100);
+	return mch_end_gap && mch_end_count == 0;
+});
+
+/* A client that did not agree to HIS0 is shown the block as before. */
+EXO_TEST(mch_his0_not_agreed_gets_the_block, {
+	if (!mch_start_at("history_connect=5", 900))
+		return 0;
+	mch_say_at(1000, "as before", 0);
+	mch_his0 = 0;
+	mch_sent[0] = '\0';
+	mch_replayed[0] = '\0';
+	mch_ends = 0;
+	mch_plugin.funcs.on_user_login(&mch_plugin, mch_as_puser(&mch_alice));
+	return strstr(mch_sent, "as before") != NULL && !mch_replayed[0] && !mch_ends;
+});
+
+/* A database written before HIS0 is brought up to date, and its lines replayed
+   under the time they were kept with. */
+EXO_TEST(mch_his0_reads_a_database_from_before, {
+	sqlite3* db;
+	remove(MCH_DB);
+	if (sqlite3_open(MCH_DB, &db))
+		return 0;
+	sqlite3_exec(db, "CREATE TABLE chat_history (from_nick CHAR, message TEXT, time TIMESTAMP DEFAULT (DATETIME('NOW')));"
+		"INSERT INTO chat_history (from_nick, message, time) VALUES ('Bob', 'old times', '2026-01-01 00:00:10');",
+		NULL, NULL, NULL);
+	sqlite3_close(db);
+
+	if (!mch_start_at("file=" MCH_DB, 1800000000))
+		return 0;
+	/* Whether it was trimmed before is not written down, so what came before the
+	   oldest line kept is not known: a gap for anyone away since earlier. */
+	mch_login_his0(1767225600); /* 2026-01-01 00:00:00 UTC */
+	if (mch_end_count != 1 || !mch_end_gap
+		|| strcmp(mch_replayed, "1767225610|Bob||0|old times\n"))
+		return 0;
+	mch_login_his0(1767225610);
+	return mch_end_count == 1 && !mch_end_gap;
 });

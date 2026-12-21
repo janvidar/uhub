@@ -227,6 +227,28 @@ typedef void  (*hfunc_set_hub_name)(struct plugin_handle*, const char*);
 typedef char* (*hfunc_get_hub_description)(struct plugin_handle*);
 typedef void  (*hfunc_set_hub_description)(struct plugin_handle*, const char*);
 
+/*
+ * HIS0, chat history replay (API 10). A plugin that keeps main chat replays it
+ * to a user that agreed to the extension, from its login hook:
+ *
+ *  - user_supports_history: 1 if the hub announced HIS0 to this user.
+ *  - get_user_history_since: the hub time its login INF named as how far it
+ *    has read, or 0 where it named none -- a newcomer.
+ *  - send_history_line: one replayed line, with when it was said, by whom, and
+ *    the PLUGIN_CHAT_* flags it had. Rich text goes out as such only where the
+ *    hub allows it and the user negotiated RTF0.
+ *  - send_history_end: the IHIS that must end every replay, once per login,
+ *    even when there was nothing to send. 'gap' says the history kept did not
+ *    reach back to the time the user named.
+ *  - get_time: the hub's clock, as it stamps chat (TS) -- the time a line seen
+ *    in on_user_chat_message was relayed with.
+ */
+typedef int (*hfunc_user_supports_history)(struct plugin_handle*, struct plugin_user* user);
+typedef time_t (*hfunc_get_user_history_since)(struct plugin_handle*, struct plugin_user* user);
+typedef int (*hfunc_send_history_line)(struct plugin_handle*, struct plugin_user* user, time_t when, const char* nick, const char* cid, const char* message, int flags);
+typedef int (*hfunc_send_history_end)(struct plugin_handle*, struct plugin_user* user, size_t count, int gap);
+typedef time_t (*hfunc_get_time)(struct plugin_handle*);
+
 /**
  * These are functions created and initialized by the hub and which can be used
  * by plugins to access functionality internal to the hub.
@@ -269,6 +291,11 @@ struct plugin_hub_funcs
 	hfunc_send_rich_message send_rich_message;
 	hfunc_user_supports_rich_text user_supports_rich_text;
 	hfunc_send_chat send_chat;
+	hfunc_user_supports_history user_supports_history;
+	hfunc_get_user_history_since get_user_history_since;
+	hfunc_send_history_line send_history_line;
+	hfunc_send_history_end send_history_end;
+	hfunc_get_time get_time;
 };
 
 struct plugin_handle
