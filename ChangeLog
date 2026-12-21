@@ -68,7 +68,8 @@ New features:
   after its poster leaves: it logs in as a registered bot, fetches what chat
   magnets point to, verifies it against the TTH and answers searches for it
   (by UDP, encrypted with SUDP when asked, to active searchers, following
-  a user who switches between active and passive).
+  a user who switches between active and passive), serving the leaf hashes
+  clients ask for before a download.
   Being an active client, it also bridges two passive users. It can subscribe
   to bulletin boards and seed their posts. See doc/seedcache.txt.
 - uhub-fuse, an optional client that mounts a hub as a directory tree: hub

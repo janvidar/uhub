@@ -414,9 +414,10 @@ EXO_TEST(seedcc_get_tthl_recognised, {
 });
 
 /*
- * Leaf hashes are deliberately not served, and the refusal must be recoverable
- * (1xx) and never fatal (2xx): a client that reads a fatal status aborts the
- * download, where a recoverable one makes it fall back to a plain file GET.
+ * Leaf hashes of a file too large to hash on request are refused, and the
+ * refusal must be recoverable (1xx) and never fatal (2xx): a client that reads
+ * a fatal status aborts the download, where a recoverable one can fall back to
+ * a plain file GET.
  */
 EXO_TEST(seedcc_tthl_status_is_recoverable, {
 	char buf[64];
@@ -1970,26 +1971,149 @@ EXO_TEST(seedcc_unknown_tth_is_refused, {
 	return refused;
 });
 
-/* Leaf hashes are not kept, and saying so must not abort the download. */
-EXO_TEST(seedcc_tthl_is_recoverable, {
+/* Log in on a fresh connection, ready for CGETs. */
+static int scc_ready_connection(void)
+{
 	char line[512];
-	int recoverable;
-	scc_reset();
 
 	if (!scc_open_connection()) return 0;
 	if (!seed_grant_issue(scc_grants, SCC_TOKEN, SCC_CID, NULL, time(NULL))) return 0;
 	if (!scc_handshake()) return 0;
-
 	snprintf(line, sizeof(line), "CINF ID%s TO%s\n", SCC_CID, SCC_TOKEN);
-	if (!scc_send(line)) return 0;
-	snprintf(line, sizeof(line), "CGET tthl TTH/%s 0 -1\n", scc_tth);
-	if (!scc_send(line)) return 0;
+	return scc_send(line);
+}
 
+/*
+ * Ask for the leaf data of @p want_tth and check it: the CSND line, exactly
+ * @p count leaves behind it, each the TTH of its block of @p data, and all of
+ * them hashing back up to @p want_tth.
+ */
+static int scc_check_tthl(const char* want_tth, const uint8_t* data, size_t size, size_t count)
+{
+	char line[512];
+	char expect[160];
+	uint8_t leaves[TTH_LEAF_MAX_COUNT * TTH_SIZE];
+	uint8_t root[TTH_SIZE];
+	uint8_t want[TTH_SIZE];
+	uint64_t block = tth_leaf_block_size(size);
+	size_t i;
+
+	snprintf(line, sizeof(line), "CGET tthl TTH/%s 0 -1\n", want_tth);
+	if (!scc_send(line)) return 0;
 	if (!scc_read_line(line, sizeof(line))) return 0;
-	recoverable = (strncmp(line, "CSTA 1", 6) == 0);
+	snprintf(expect, sizeof(expect), "CSND tthl TTH/%s 0 %lu", want_tth, (unsigned long) (count * TTH_SIZE));
+	if (strcmp(line, expect) != 0) return 0;
+
+	if (!scc_fill(count * TTH_SIZE)) return 0;
+	memcpy(leaves, scc_buf, count * TTH_SIZE);
+	scc_consume(count * TTH_SIZE);
+
+	for (i = 0; i < count; i++)
+	{
+		uint64_t at = (uint64_t) i * block;
+		uint64_t len = (at + block > size) ? size - at : block;
+		uint8_t leaf[TTH_SIZE];
+
+		tth(data + at, (size_t) len, leaf);
+		if (memcmp(leaf, leaves + i * TTH_SIZE, TTH_SIZE) != 0) return 0;
+	}
+
+	tth_root_from_leaves(leaves, count, root);
+	return tth_from_string(want_tth, want) && memcmp(root, want, TTH_SIZE) == 0;
+}
+
+/*
+ * A client asks for the leaf hashes just before the file, on the same
+ * connection. A file of one block has one leaf, its root, and the file
+ * itself is still served afterwards.
+ */
+EXO_TEST(seedcc_tthl_served_then_file, {
+	char line[512];
+	char expect[128];
+	int ok;
+	scc_reset();
+
+	if (!scc_ready_connection()) return 0;
+	if (!scc_check_tthl(scc_tth, scc_data, SCC_SIZE, 1)) return 0;
+
+	snprintf(line, sizeof(line), "CGET file TTH/%s 0 -1\n", scc_tth);
+	if (!scc_send(line)) return 0;
+	if (!scc_read_line(line, sizeof(line))) return 0;
+	snprintf(expect, sizeof(expect), "CSND file TTH/%s 0 %d", scc_tth, SCC_SIZE);
+	ok = strcmp(line, expect) == 0 && scc_fill(SCC_SIZE) && memcmp(scc_buf, scc_data, SCC_SIZE) == 0;
 
 	scc_close_connection();
-	return recoverable;
+	return ok;
+});
+
+/* A file over one block: several leaves, the last of a short block. */
+#define SCC_BIG_SIZE (3 * TTH_LEAF_MIN_BLOCK + 4321)
+static uint8_t scc_big_data[SCC_BIG_SIZE];
+
+EXO_TEST(seedcc_tthl_several_leaves, {
+	struct seed_ingest_request req;
+	struct seed_ingest* job;
+	enum seed_error err = SEED_OK;
+	char big_tth[SEED_TTH_STR_LEN + 1];
+	int ok;
+	scc_reset();
+
+	scc_make_png(scc_big_data, SCC_BIG_SIZE, 33);
+	scc_tth_of(scc_big_data, SCC_BIG_SIZE, big_tth);
+
+	memset(&req, 0, sizeof(req));
+	req.expect_tth = big_tth;
+	req.announced_size = SCC_BIG_SIZE;
+	req.name = "big.png";
+	req.origin_cid = SCC_CID;
+	job = seed_ingest_begin(scc_cache, &req, &err);
+	if (!job) return 0;
+	if (seed_ingest_write(job, scc_big_data, SCC_BIG_SIZE) != 0) return 0;
+	if (seed_ingest_finish(job, NULL, &err) != 1) return 0;
+
+	ok = scc_ready_connection() && scc_check_tthl(big_tth, scc_big_data, SCC_BIG_SIZE, 4);
+
+	scc_close_connection();
+	seed_cache_remove(scc_cache, big_tth, "test");
+	return ok;
+});
+
+/* Leaf data for a file not held is refused, recoverably. */
+EXO_TEST(seedcc_tthl_unknown_tth_refused, {
+	char line[512];
+	int ok;
+	scc_reset();
+
+	if (!scc_ready_connection()) return 0;
+	if (!scc_send("CGET tthl TTH/" SCC_TTH2 " 0 -1\n")) return 0;
+	ok = scc_read_line(line, sizeof(line)) && strncmp(line, "CSTA 151 ", 9) == 0;
+
+	scc_close_connection();
+	return ok;
+});
+
+/* A range is honoured, and one past the leaf data refused. */
+EXO_TEST(seedcc_tthl_range, {
+	char line[512];
+	char expect[128];
+	uint8_t root[TTH_SIZE];
+	int ok;
+	scc_reset();
+
+	if (!scc_ready_connection()) return 0;
+	snprintf(line, sizeof(line), "CGET tthl TTH/%s 0 24\n", scc_tth);
+	if (!scc_send(line)) return 0;
+	if (!scc_read_line(line, sizeof(line))) return 0;
+	snprintf(expect, sizeof(expect), "CSND tthl TTH/%s 0 24", scc_tth);
+	ok = strcmp(line, expect) == 0 && scc_fill(TTH_SIZE)
+		&& tth_from_string(scc_tth, root) && memcmp(scc_buf, root, TTH_SIZE) == 0;
+	scc_consume(TTH_SIZE);
+
+	snprintf(line, sizeof(line), "CGET tthl TTH/%s 0 25\n", scc_tth);
+	ok = ok && scc_send(line) && scc_read_line(line, sizeof(line)) && strncmp(line, "CSTA 1", 6) == 0;
+
+	scc_close_connection();
+	return ok;
 });
 
 /* After a refusal the connection stays usable, so a client can fall back. */
@@ -2005,8 +2129,7 @@ EXO_TEST(seedcc_recovers_after_a_refusal, {
 	snprintf(line, sizeof(line), "CINF ID%s TO%s\n", SCC_CID, SCC_TOKEN);
 	if (!scc_send(line)) return 0;
 
-	snprintf(line, sizeof(line), "CGET tthl TTH/%s 0 -1\n", scc_tth);
-	if (!scc_send(line)) return 0;
+	if (!scc_send("CGET file TTH/" SCC_TTH2 " 0 -1\n")) return 0;
 	if (!scc_read_line(line, sizeof(line))) return 0;
 	if (strncmp(line, "CSTA 1", 6) != 0) return 0;
 

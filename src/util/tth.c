@@ -88,6 +88,26 @@ static void tth_push(struct tth_context* ctx, const uint8_t node[TTH_SIZE], unsi
 	ctx->depth++;
 }
 
+/*
+ * Fold the remaining pending subtrees right to left. Combining the two
+ * rightmost entries repeatedly is what implements the THEX rule that an
+ * unpaired node is carried up unchanged rather than hashed with itself --
+ * get this wrong and the roots stay self consistent while every other
+ * implementation disagrees.
+ */
+static void tth_fold(struct tth_context* ctx, uint8_t root[TTH_SIZE])
+{
+	while (ctx->depth > 1)
+	{
+		uint8_t combined[TTH_SIZE];
+		tth_hash_internal(ctx->stack[ctx->depth - 2], ctx->stack[ctx->depth - 1], combined);
+		ctx->depth--;
+		memcpy(ctx->stack[ctx->depth - 1], combined, TTH_SIZE);
+	}
+
+	memcpy(root, ctx->stack[0], TTH_SIZE);
+}
+
 void tth_init(struct tth_context* ctx)
 {
 	memset(ctx, 0, sizeof(*ctx));
@@ -137,22 +157,7 @@ void tth_finalize(struct tth_context* ctx, uint8_t root[TTH_SIZE])
 		ctx->block_len = 0;
 	}
 
-	/*
-	 * Fold the remaining pending subtrees right to left. Combining the two
-	 * rightmost entries repeatedly is what implements the THEX rule that an
-	 * unpaired node is carried up unchanged rather than hashed with itself --
-	 * get this wrong and the roots stay self consistent while every other
-	 * implementation disagrees.
-	 */
-	while (ctx->depth > 1)
-	{
-		uint8_t combined[TTH_SIZE];
-		tth_hash_internal(ctx->stack[ctx->depth - 2], ctx->stack[ctx->depth - 1], combined);
-		ctx->depth--;
-		memcpy(ctx->stack[ctx->depth - 1], combined, TTH_SIZE);
-	}
-
-	memcpy(root, ctx->stack[0], TTH_SIZE);
+	tth_fold(ctx, root);
 }
 
 void tth(const void* data, size_t len, uint8_t root[TTH_SIZE])
@@ -161,6 +166,41 @@ void tth(const void* data, size_t len, uint8_t root[TTH_SIZE])
 	tth_init(&ctx);
 	tth_update(&ctx, data, len);
 	tth_finalize(&ctx, root);
+}
+
+uint64_t tth_leaf_block_size(uint64_t size)
+{
+	uint64_t block = TTH_LEAF_MIN_BLOCK;
+
+	/* Doubling stops long before it could overflow: 2^54 blocks of 512 would
+	   be a file of 2^63 bytes. */
+	while (block * TTH_LEAF_MAX_COUNT < size)
+		block *= 2;
+	return block;
+}
+
+size_t tth_leaf_count(uint64_t size)
+{
+	uint64_t block = tth_leaf_block_size(size);
+
+	/* An empty file still has one leaf: its root. */
+	if (size == 0)
+		return 1;
+	return (size_t) ((size + block - 1) / block);
+}
+
+void tth_root_from_leaves(const uint8_t* leaves, size_t count, uint8_t root[TTH_SIZE])
+{
+	struct tth_context ctx;
+	size_t i;
+
+	/* The same stack the bytes go through, entered a level higher up: a block
+	   of the file is a complete subtree, so its root stands where its 1 KiB
+	   leaves would have folded to. */
+	tth_init(&ctx);
+	for (i = 0; i < count; i++)
+		tth_push(&ctx, leaves + i * TTH_SIZE, 0);
+	tth_fold(&ctx, root);
 }
 
 void tth_to_string(const uint8_t root[TTH_SIZE], char* out)

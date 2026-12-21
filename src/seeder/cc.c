@@ -32,6 +32,7 @@
 #include "util/log.h"
 #include "util/memory.h"
 #include "util/misc.h"
+#include "util/tth.h"
 
 /* A CID is a CID whichever module names its length. */
 #if SEED_CID_LEN != MAX_CID_LEN
@@ -61,6 +62,11 @@
    so one transfer cannot monopolise the reactor. Both backends are level
    triggered, so returning early simply gets us called again. */
 #define SEED_CC_CHUNK        (16 * 1024)
+
+/* The largest file whose leaf hashes are worked out on request (about 80 ms
+   of hashing on a desktop machine), and the reads that is done in. */
+#define SEED_CC_TTHL_MAX     ((uint64_t) 64 * 1024 * 1024)
+#define SEED_CC_TTHL_READ    (64 * 1024)
 #define SEED_CC_WRITE_BUDGET (64 * 1024)
 #define SEED_CC_READ_BUDGET  (64 * 1024)
 
@@ -71,7 +77,9 @@
 /* Ceiling on queued protocol lines. Replies are a few hundred bytes at most, so
    anything near this means the peer is pipelining commands faster than we drain
    them; that is a peer to drop, not a buffer to grow. */
-#define SEED_CC_OUT_MAX 8192
+/* Room for the largest leaf data (TTH_LEAF_MAX_COUNT leaves, 12 KiB) behind
+   its CSND line, with the odd status line besides. */
+#define SEED_CC_OUT_MAX 16384
 
 /*
  * Ceiling on outstanding grants before the seeder stops asking peers for new
@@ -332,9 +340,18 @@ static void cc_parse_transfer(struct adc_message* msg, struct seed_cc_request* r
 
 	if (type && strcmp(type, "tthl") == 0 && tthl_type != SEED_CC_UNSUPPORTED)
 	{
-		/* The identifier and range are not looked at: the answer does not
-		   depend on them (see the CGET tthl handling). */
+		/* Always taken as a tthl request, so that one naming no hash we hold
+		   is told the file is not here rather than that the command is
+		   unknown. Only a hash names leaf data; an unparsed one leaves
+		   req->tth empty. */
 		req->type = tthl_type;
+		if (cc_parse_identifier(ident, req->tth, req->name) != 1
+			|| !cc_parse_u64(start, &req->start)
+			|| !cc_parse_length(bytes, &req->bytes))
+		{
+			req->tth[0] = '\0';
+		}
+		req->name[0] = '\0';
 	}
 	else if (type && strcmp(type, "file") == 0 &&
 		cc_identifier_ok(cc_parse_identifier(ident, req->tth, req->name), allow_name) &&
@@ -1075,6 +1092,111 @@ static int cc_handle_get(struct seed_cc_connection* b, const struct seed_cc_requ
 	return 1;
 }
 
+/*
+ * CGET tthl: the leaf hashes of a cached file, worked out from the file when
+ * asked for. Nothing is stored -- the cache keeps files -- and a client asks
+ * once per download, just before the file itself, on the same connection.
+ *
+ * Above SEED_CC_TTHL_MAX the hashing would hold up every other connection for
+ * too long, so the answer there is the recoverable 1xx it always used to be.
+ * A client that takes "no leaves" for an answer then fetches the file anyway.
+ *
+ * @return 0 if the connection was destroyed.
+ */
+static int cc_handle_get_tthl(struct seed_cc_connection* b, const struct seed_cc_request* req)
+{
+	struct seed_cache* cache = b->policy->cache;
+	struct seed_entry entry;
+	uint8_t leaves[TTH_LEAF_MAX_COUNT * TTH_SIZE];
+	uint8_t root[TTH_SIZE];
+	uint8_t want[TTH_SIZE];
+	uint64_t block;
+	uint64_t length = 0;
+	size_t count;
+	size_t i;
+	char* buf;
+	int fd;
+	int ok = 1;
+	char line[128];
+
+	/* A peek, not a lookup: the file itself is fetched next, and that is the
+	   access that counts. */
+	if (!*req->tth || !seed_cache_peek(cache, req->tth, &entry) || seed_cache_is_blocked(cache, req->tth))
+		return cc_send_status(b, SEED_CC_STATUS_NO_FILE, "File\\snot\\savailable", 0);
+
+	if (entry.size > SEED_CC_TTHL_MAX)
+		return cc_send_status(b, SEED_CC_STATUS_NO_TTHL, "Leaf\\shashes\\snot\\savailable", 0);
+
+	count = tth_leaf_count(entry.size);
+	block = tth_leaf_block_size(entry.size);
+
+	if (!seed_cc_range_ok((uint64_t) count * TTH_SIZE, req->start, req->bytes, &length))
+		return cc_send_status(b, SEED_CC_STATUS_BAD_RANGE, "File\\spart\\snot\\savailable", 0);
+
+	if (!seed_cache_pin(cache, entry.tth))
+		return cc_send_status(b, SEED_CC_STATUS_NO_FILE, "File\\snot\\savailable", 0);
+
+	fd = seed_cache_open_file(cache, entry.tth);
+	if (fd < 0)
+	{
+		seed_cache_unpin(cache, entry.tth);
+		return cc_send_status(b, SEED_CC_STATUS_NO_FILE, "File\\snot\\savailable", 0);
+	}
+
+	buf = (char*) hub_malloc(SEED_CC_TTHL_READ);
+	for (i = 0; ok && i < count; i++)
+	{
+		struct tth_context ctx;
+		uint64_t at = (uint64_t) i * block;
+		uint64_t end = at + block;
+
+		if (end > entry.size)
+			end = entry.size;
+
+		tth_init(&ctx);
+		while (at < end)
+		{
+			size_t want_bytes = SEED_CC_TTHL_READ;
+			ssize_t got;
+
+			if ((uint64_t) want_bytes > end - at)
+				want_bytes = (size_t) (end - at);
+			got = seed_cache_read(cache, fd, entry.size, at, buf, want_bytes);
+			if (got <= 0)
+			{
+				ok = 0;
+				break;
+			}
+			tth_update(&ctx, buf, (size_t) got);
+			at += (uint64_t) got;
+		}
+		tth_finalize(&ctx, leaves + i * TTH_SIZE);
+	}
+	hub_free(buf);
+	close(fd);
+	seed_cache_unpin(cache, entry.tth);
+
+	/* Leaves that do not hash up to the TTH they are for would make the client
+	   throw away good data -- or keep bad data -- so a file that does not
+	   match its name on disk is not described at all. */
+	tth_root_from_leaves(leaves, count, root);
+	if (!ok || !tth_from_string(entry.tth, want) || memcmp(root, want, TTH_SIZE) != 0)
+	{
+		LOG_WARN("seed_cc: TTH=%s could not be hashed into leaves that match it", entry.tth);
+		return cc_send_status(b, SEED_CC_STATUS_NO_TTHL, "Leaf\\shashes\\snot\\savailable", 0);
+	}
+
+	snprintf(line, sizeof(line), "CSND tthl TTH/%s %" PRIu64 " %" PRIu64 "\n",
+		entry.tth, req->start, length);
+	if (!cc_queue(b, line))
+		return 0;
+
+	cbuf_append_bytes(b->out, (const char*) leaves + req->start, (size_t) length);
+	LOG_TRACE("seed_cc: sending %lu leaves of %" PRIu64 " bytes for TTH=%s to %s",
+		(unsigned long) count, block, entry.tth, ip_convert_to_string(&b->addr));
+	return 1;
+}
+
 /* @return 0 if the connection was destroyed. */
 static int cc_handle_gfi(struct seed_cc_connection* b, const struct seed_cc_request* req)
 {
@@ -1467,17 +1589,7 @@ static int cc_handle_line(struct seed_cc_connection* b, const char* line, size_t
 			if (req.type == SEED_CC_GFI)
 				return cc_handle_gfi(b, &req);
 			if (req.type == SEED_CC_GET_TTHL)
-			{
-				/*
-				 * Leaf hashes are not kept: the seeder serves whole, small files
-				 * from a single source, and a downloader verifies those by
-				 * hashing the lot against the root it already knows. The reply
-				 * is deliberately a recoverable 1xx and never a fatal 2xx, so
-				 * clients treat it as "no leaves here" and fall back to a plain
-				 * file GET instead of aborting the download.
-				 */
-				return cc_send_status(b, SEED_CC_STATUS_NO_TTHL, "Leaf\\shashes\\snot\\savailable", 0);
-			}
+				return cc_handle_get_tthl(b, &req);
 			break;
 
 		case CC_STATE_DL_SND:

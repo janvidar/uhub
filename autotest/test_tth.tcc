@@ -284,3 +284,78 @@ EXO_TEST(tth_from_string_rejects_bad_input, {
 
 	return tth_from_string(TTH_EMPTY_BASE32, root);
 });
+
+/* --- Leaf data (CGET tthl) ------------------------------------------------ */
+
+/* 64 KiB blocks until the file would take over 512 of them, then doubling. */
+EXO_TEST(tth_leaf_block_size_values, {
+	return tth_leaf_block_size(0) == 65536
+		&& tth_leaf_block_size(1) == 65536
+		&& tth_leaf_block_size(65536) == 65536
+		&& tth_leaf_block_size((uint64_t) 512 * 65536) == 65536
+		&& tth_leaf_block_size((uint64_t) 512 * 65536 + 1) == 131072
+		&& tth_leaf_block_size((uint64_t) 1 << 30) == ((uint64_t) 1 << 21);
+});
+
+EXO_TEST(tth_leaf_count_values, {
+	return tth_leaf_count(0) == 1
+		&& tth_leaf_count(1) == 1
+		&& tth_leaf_count(65536) == 1
+		&& tth_leaf_count(65537) == 2
+		&& tth_leaf_count((uint64_t) 512 * 65536) == 512
+		&& tth_leaf_count((uint64_t) 512 * 65536 + 1) == 257
+		&& tth_leaf_count((uint64_t) 1 << 40) <= TTH_LEAF_MAX_COUNT;
+});
+
+/*
+ * The property tthl rests on: the root of each block taken on its own, folded
+ * back up, is the root of the whole file. Checked across the sizes where the
+ * tree shape changes -- one leaf, a short last block, an exact multiple, an
+ * odd number of blocks, and the first size that doubles the block.
+ */
+static int tth_leaves_fold_to_root(size_t size)
+{
+	uint8_t* data = (uint8_t*) malloc(size ? size : 1);
+	uint8_t leaves[TTH_LEAF_MAX_COUNT * TTH_SIZE];
+	uint8_t whole[TTH_SIZE];
+	uint8_t folded[TTH_SIZE];
+	uint64_t block = tth_leaf_block_size(size);
+	size_t count = tth_leaf_count(size);
+	size_t i;
+	int ok;
+
+	if (!data)
+		return 0;
+	for (i = 0; i < size; i++)
+		data[i] = (uint8_t) ((i * 2654435761u) >> 13);
+
+	tth(data, size, whole);
+	for (i = 0; i < count; i++)
+	{
+		uint64_t at = (uint64_t) i * block;
+		uint64_t len = (at + block > size) ? size - at : block;
+		tth(data + at, (size_t) len, leaves + i * TTH_SIZE);
+	}
+	tth_root_from_leaves(leaves, count, folded);
+	ok = memcmp(whole, folded, TTH_SIZE) == 0;
+	free(data);
+	return ok;
+}
+
+EXO_TEST(tth_leaves_fold_small, {
+	return tth_leaves_fold_to_root(0) && tth_leaves_fold_to_root(1)
+		&& tth_leaves_fold_to_root(1024) && tth_leaves_fold_to_root(65535)
+		&& tth_leaves_fold_to_root(65536);
+});
+
+EXO_TEST(tth_leaves_fold_several, {
+	return tth_leaves_fold_to_root(65537) && tth_leaves_fold_to_root(2 * 65536)
+		&& tth_leaves_fold_to_root(3 * 65536 + 4321) && tth_leaves_fold_to_root(7 * 65536 + 1)
+		&& tth_leaves_fold_to_root(100 * 65536 + 999);
+});
+
+EXO_TEST(tth_leaves_fold_doubled_block, {
+	return tth_leaves_fold_to_root((size_t) 512 * 65536)
+		&& tth_leaves_fold_to_root((size_t) 512 * 65536 + 1)
+		&& tth_leaves_fold_to_root((size_t) 777 * 65536 + 12345);
+});

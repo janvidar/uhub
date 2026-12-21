@@ -492,9 +492,15 @@ answers to its own searches come through the hub. If a datagram cannot be sent
 instead. A datagram lost on the way is not detected, so on a network that drops
 outbound UDP set seed_udp_results = no, and every result goes through the hub.
 
-A client that asks for leaf hashes (CGET tthl) gets a recoverable error status
-rather than a dropped connection, so that it falls back to a plain file
-transfer. The cache stores files, not tiger tree leaf data.
+A client that asks for leaf hashes (CGET tthl) gets them, worked out from the
+cached file when asked for: the cache stores files, not tiger tree leaf data.
+They are cut the way DC++ cuts them -- blocks of at least 64 KiB, doubled
+until the file takes at most 512 -- and checked against the file's TTH before
+they are sent. A file over 64 MiB is too large to hash on request without
+holding up every other connection, so for one of those the answer is a
+recoverable error status (151) instead, and the connection stays open for the
+file itself. Not every client takes that for an answer: one that drops the
+download on it needs the file kept under 64 MiB (seed_max_file_size).
 
 
 6. The cache

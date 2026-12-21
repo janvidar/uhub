@@ -32,12 +32,10 @@
  * so anything announced as a TR must come from here or no client will ever
  * agree with it.
  *
- * Only the root is produced. The leaf level is deliberately not retained: it
- * exists to answer "CGET tthl" for segmented, multi-source downloads, which the
- * hub does not offer -- a downloader that fetches a whole blob from a single
- * source verifies it by hashing the lot and comparing the root. Not keeping it
- * is what makes the context a fixed-size struct whose footprint does not grow
- * with the file size.
+ * The context produces only the root, which keeps it a fixed-size struct
+ * whose footprint does not grow with the file size. The leaf level a client
+ * asks for with "CGET tthl" is the root of each block of the file taken on its
+ * own: see tth_leaf_block_size() and tth_root_from_leaves() below.
  */
 
 #define TTH_SIZE       24  /** Size of a TTH in bytes (== TIGERSIZE). */
@@ -90,6 +88,30 @@ extern void tth_finalize(struct tth_context* ctx, uint8_t root[TTH_SIZE]);
  * Convenience one-shot equivalent of init/update/finalize.
  */
 extern void tth(const void* data, size_t len, uint8_t root[TTH_SIZE]);
+
+/**
+ * Leaf data, as "CGET tthl" serves it, is the tree cut at one level: the root
+ * of every block of the file, each block hashed as data of its own (the last
+ * one may be short). The block size is not sent; a receiver works it out as
+ * the smallest that covers the file in that many leaves. This is the size
+ * DC++ settled on and every ADC client accepts: at least 64 KiB, doubled until
+ * the file takes at most 512 blocks, so leaf data is never over 12 KiB.
+ */
+#define TTH_LEAF_MIN_BLOCK (64 * 1024)
+#define TTH_LEAF_MAX_COUNT 512
+
+/** The block size the leaf data of a @p size byte file is cut at. */
+extern uint64_t tth_leaf_block_size(uint64_t size);
+
+/** The number of leaves of a @p size byte file: at least 1, at most TTH_LEAF_MAX_COUNT. */
+extern size_t tth_leaf_count(uint64_t size);
+
+/**
+ * Hash @p count leaves, laid end to end, back up into the root. Used to check
+ * leaf data before it is served: they must hash to the TTH they are for.
+ * @p count must be at least 1.
+ */
+extern void tth_root_from_leaves(const uint8_t* leaves, size_t count, uint8_t root[TTH_SIZE]);
 
 /**
  * Write @p root as an unpadded base32 string. @p out must have room for

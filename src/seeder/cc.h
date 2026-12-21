@@ -78,7 +78,7 @@ struct ssl_context_handle;
 #define SEED_CC_STATUS_BAD_COMMAND  40 /** Unexpected or unsupported command. */
 #define SEED_CC_STATUS_UNAUTHORIZED 41 /** Missing, expired or wrong-CID token. */
 #define SEED_CC_STATUS_NO_FILE      51 /** Not cached, or blocked. */
-#define SEED_CC_STATUS_NO_TTHL      51 /** Leaf hashes are not kept. */
+#define SEED_CC_STATUS_NO_TTHL      51 /** No leaf hashes for this file (too large to hash on request). */
 #define SEED_CC_STATUS_BAD_RANGE    52 /** Range not satisfiable. */
 #define SEED_CC_STATUS_SLOTS_FULL   53 /** Concurrent upload limit reached. */
 
