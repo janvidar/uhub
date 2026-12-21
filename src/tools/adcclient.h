@@ -130,7 +130,8 @@ enum ADC_client_callback_type
 
 	ADC_CLIENT_USER_JOIN        = 4001, /* data->user */
 	ADC_CLIENT_USER_QUIT        = 4002, /* data->quit */
-	ADC_CLIENT_USER_UPDATE      = 4003, /* no data (not currently emitted) */
+	ADC_CLIENT_USER_UPDATE      = 4003, /* data->user: the whole user, with the
+	                                       partial INF merged in */
 
 	ADC_CLIENT_HUB_INFO         = 5001, /* data->hubinfo */
 
@@ -235,6 +236,15 @@ int ADC_client_parse_client_type(const char* ct);
  *         1..65535.
  */
 uint16_t ADC_client_parse_udp_port(const char* port);
+
+/**
+ * Merge an INF into a user: every field the INF carries replaces the one in
+ * @p user, a field it carries empty is cleared, and a field it leaves out is
+ * kept. This is ADC's rule for every INF after a user's first, which is what
+ * makes a user switching to passive (an empty U4) or changing nick visible.
+ * The derived address is worked out again afterwards.
+ */
+void ADC_client_user_apply_inf(struct ADC_user* user, struct adc_message* msg);
 
 struct ADC_client_quit_reason
 {
@@ -395,6 +405,16 @@ int ADC_client_hub_supports(const struct ADC_client* client, const char* feature
  * logging; use ADC_client_hub_supports() to test for one.
  */
 const char* ADC_client_hub_support_list(const struct ADC_client* client);
+
+/**
+ * Another user on the hub as its INFs have left it, or NULL when @p sid is not
+ * logged in (or is this client). The pointer is valid until that user quits
+ * or the connection ends; copy what has to outlive that.
+ */
+const struct ADC_user* ADC_client_get_user(struct ADC_client* client, sid_t sid);
+
+/** The number of other users this client knows of. */
+size_t ADC_client_user_count(struct ADC_client* client);
 
 /* --------------------------------------------------------------------- HBRI */
 

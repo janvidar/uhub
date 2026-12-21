@@ -21,6 +21,7 @@
 
 #include "network/dnsresolver.h"
 #include "network/ipcalc.h"
+#include "util/rbtree.h"
 #include <openssl/rand.h>
 
 #define ADC_HANDSHAKE "HSUP ADBASE ADTIGR ADPING"
@@ -137,6 +138,15 @@ struct ADC_client
 	int info_pending;                      /* the login INF is waiting on them */
 	struct ADC_client_hbri* validation;    /* validation connection in flight */
 
+	/*
+	 * Every other user's INF as it stands, keyed by SID (struct ADC_user*).
+	 * Only the first INF a hub sends for a user is complete; the rest carry
+	 * just the fields that changed, so they mean nothing without this to
+	 * merge them into. Emptied on every connect and disconnect: SIDs belong
+	 * to one session.
+	 */
+	struct rb_tree* users;
+
 	int flags;
 	void* ptr;
 };
@@ -174,6 +184,9 @@ static void ADC_client_on_connected(struct ADC_client* client);
 static void ADC_client_on_connected_ssl(struct ADC_client* client);
 static void ADC_client_on_disconnected(struct ADC_client* client);
 static void ADC_client_on_login(struct ADC_client* client);
+static void ADC_client_on_user_inf(struct ADC_client* client, struct adc_message* msg);
+static void ADC_client_roster_remove(struct ADC_client* client, sid_t sid);
+static void ADC_client_roster_clear(struct ADC_client* client);
 static int ADC_client_parse_address(struct ADC_client* client, const char* arg);
 static void ADC_client_hbri_release_login(struct ADC_client* client);
 static int ADC_client_on_recv_line(struct ADC_client* client, const char* line, size_t length);
@@ -394,6 +407,143 @@ static void event_callback(struct net_connection* con, int events, void *arg)
 			UNESCAPE_ARG(tmp, TARGET); \
 		} while (0)
 
+
+/* ------------------------------------------------------- the user roster */
+
+static int ADC_client_compare_sid(const void* a, const void* b)
+{
+	sid_t x = *(const sid_t*) a;
+	sid_t y = *(const sid_t*) b;
+
+	if (x < y)
+		return -1;
+	return (x > y) ? 1 : 0;
+}
+
+/* Copy a named argument into a field, but only if the INF carries it: absent
+   means unchanged. Present and empty means removed, and comes out as "". */
+#define APPLY_NAMED_ARG(MSG, NAME, TARGET) \
+		do { \
+			if (adc_msg_has_named_argument(MSG, NAME)) \
+				EXTRACT_NAMED_ARG_X(MSG, NAME, TARGET, sizeof(TARGET)); \
+		} while (0)
+
+void ADC_client_user_apply_inf(struct ADC_user* user, struct adc_message* msg)
+{
+	char value[8]; /* not "tmp": EXTRACT_NAMED_ARG_X declares one of its own */
+
+	if (!user || !msg)
+		return;
+
+	APPLY_NAMED_ARG(msg, "NI", user->name);
+	APPLY_NAMED_ARG(msg, "DE", user->description);
+	APPLY_NAMED_ARG(msg, "VE", user->version);
+	APPLY_NAMED_ARG(msg, "ID", user->cid);
+	APPLY_NAMED_ARG(msg, ADC_INF_FLAG_IPV4_ADDR, user->address4);
+	APPLY_NAMED_ARG(msg, ADC_INF_FLAG_IPV6_ADDR, user->address6);
+	/* SU says whether this peer can be connected to, and whether it
+	   understands an encrypted transfer. */
+	APPLY_NAMED_ARG(msg, ADC_INF_FLAG_SUPPORT, user->support);
+
+	if (adc_msg_has_named_argument(msg, ADC_INF_FLAG_IPV4_UDP_PORT))
+	{
+		EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV4_UDP_PORT, value, sizeof(value));
+		user->udp_port4 = ADC_client_parse_udp_port(value);
+	}
+
+	if (adc_msg_has_named_argument(msg, ADC_INF_FLAG_IPV6_UDP_PORT))
+	{
+		EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV6_UDP_PORT, value, sizeof(value));
+		user->udp_port6 = ADC_client_parse_udp_port(value);
+	}
+
+	if (adc_msg_has_named_argument(msg, ADC_INF_FLAG_CLIENT_TYPE))
+	{
+		EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_CLIENT_TYPE, value, sizeof(value));
+		user->client_type = ADC_client_parse_client_type(value);
+	}
+
+	/* IPv4 by preference, IPv6 when that is all there is. Derived, so it is
+	   worked out again whichever of the two changed. */
+	uhub_strlcpy(user->address, user->address4[0] ? user->address4 : user->address6,
+		sizeof(user->address));
+}
+
+#undef APPLY_NAMED_ARG
+
+const struct ADC_user* ADC_client_get_user(struct ADC_client* client, sid_t sid)
+{
+	if (!client || !client->users)
+		return NULL;
+	return (const struct ADC_user*) rb_tree_get(client->users, &sid);
+}
+
+size_t ADC_client_user_count(struct ADC_client* client)
+{
+	return (client && client->users) ? rb_tree_size(client->users) : 0;
+}
+
+/*
+ * Another user's BINF. The first one for a SID is the whole INF and must carry
+ * the CID; it is a join. Every later one carries only what changed, and is
+ * merged into what is known, so the update event hands over the user as it
+ * now stands, not the fragment that arrived. An update for a SID never seen
+ * joining tells us nothing usable and is dropped.
+ */
+static void ADC_client_on_user_inf(struct ADC_client* client, struct adc_message* msg)
+{
+	struct ADC_client_callback_data data;
+	struct ADC_user* user = (struct ADC_user*) rb_tree_get(client->users, &msg->source);
+
+	if (user)
+	{
+		ADC_client_user_apply_inf(user, msg);
+		data.user = user;
+		client->callback(client, ADC_CLIENT_USER_UPDATE, &data);
+		return;
+	}
+
+	if (!adc_msg_has_named_argument(msg, "ID"))
+		return;
+
+	user = (struct ADC_user*) hub_malloc_zero(sizeof(struct ADC_user));
+	user->sid = msg->source;
+	ADC_client_user_apply_inf(user, msg);
+
+	if (!rb_tree_insert(client->users, &user->sid, user))
+	{
+		hub_free(user);
+		return;
+	}
+
+	data.user = user;
+	client->callback(client, ADC_CLIENT_USER_JOIN, &data);
+}
+
+static void ADC_client_roster_remove(struct ADC_client* client, sid_t sid)
+{
+	struct ADC_user* user = (struct ADC_user*) rb_tree_get(client->users, &sid);
+
+	if (!user)
+		return;
+	rb_tree_remove(client->users, &sid);
+	hub_free(user);
+}
+
+static void ADC_client_roster_clear(struct ADC_client* client)
+{
+	struct rb_node* node;
+
+	if (!client->users)
+		return;
+
+	while ((node = rb_tree_first(client->users)) != NULL)
+	{
+		struct ADC_user* user = (struct ADC_user*) node->value;
+		rb_tree_remove(client->users, node->key);
+		hub_free(user);
+	}
+}
 
 /* ------------------------------------------------------- the hub's SUP list */
 
@@ -1315,42 +1465,7 @@ static int ADC_client_on_recv_line(struct ADC_client* client, const char* line, 
 			}
 			else
 			{
-				if (adc_msg_has_named_argument(msg, "ID"))
-				{
-					struct ADC_user user;
-					user.sid = msg->source;
-					EXTRACT_NAMED_ARG_X(msg, "NI", user.name, sizeof(user.name));
-					EXTRACT_NAMED_ARG_X(msg, "DE", user.description, sizeof(user.description));
-					EXTRACT_NAMED_ARG_X(msg, "VE", user.version, sizeof(user.version));
-					EXTRACT_NAMED_ARG_X(msg, "ID", user.cid, sizeof(user.cid));
-					/* IPv4 by preference, IPv6 when that is all there is. */
-					EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV4_ADDR, user.address4, sizeof(user.address4));
-					EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV6_ADDR, user.address6, sizeof(user.address6));
-					uhub_strlcpy(user.address, user.address4[0] ? user.address4 : user.address6,
-						sizeof(user.address));
-
-					{
-						char port[8];
-						EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV4_UDP_PORT, port, sizeof(port));
-						user.udp_port4 = ADC_client_parse_udp_port(port);
-						EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_IPV6_UDP_PORT, port, sizeof(port));
-						user.udp_port6 = ADC_client_parse_udp_port(port);
-					}
-
-					{
-						char ct[8];
-						EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_CLIENT_TYPE, ct, sizeof(ct));
-						user.client_type = ADC_client_parse_client_type(ct);
-					}
-
-					/* SU says whether this peer can be connected to, and whether
-					   it understands an encrypted transfer. */
-					EXTRACT_NAMED_ARG_X(msg, ADC_INF_FLAG_SUPPORT, user.support, sizeof(user.support));
-
-					struct ADC_client_callback_data data;
-					data.user = &user;
-					client->callback(client, ADC_CLIENT_USER_JOIN, &data);
-				}
+				ADC_client_on_user_inf(client, msg);
 			}
 		}
 		break;
@@ -1376,6 +1491,7 @@ static int ADC_client_on_recv_line(struct ADC_client* client, const char* line, 
 
 			data.quit = &reason;
 			client->callback(client, ADC_CLIENT_USER_QUIT, &data);
+			ADC_client_roster_remove(client, reason.sid);
 			break;
 		}
 
@@ -1735,6 +1851,7 @@ struct ADC_client* ADC_client_create(const char* nickname, const char* descripti
 
 	client->send_queue = ioq_send_create();
 	client->recv_queue = ioq_recv_create();
+	client->users = rb_tree_create(ADC_client_compare_sid, NULL, NULL);
 
 	client->hbri_timer = (struct timeout_evt*) hub_malloc_zero(sizeof(struct timeout_evt));
 	if (client->hbri_timer)
@@ -1756,6 +1873,7 @@ void ADC_client_destroy(struct ADC_client* client)
 {
 	ADC_TRACE;
 	ADC_client_disconnect(client);
+	rb_tree_destroy(client->users);
 	ioq_send_destroy(client->send_queue);
 	ioq_recv_destroy(client->recv_queue);
 	adc_msg_free(client->info);
@@ -1821,6 +1939,7 @@ int ADC_client_connect(struct ADC_client* client, const char* address)
 	/* A feature list is per connection. Carrying one across a reconnect would
 	   let a client keep using an extension the hub has stopped announcing. */
 	client->hub_support[0] = '\0';
+	ADC_client_roster_clear(client);
 
 	/* Both the addresses and the lookup that finds them belong to one attempt. */
 	ADC_client_hbri_restart_lookup(client);
@@ -1954,6 +2073,7 @@ static void ADC_client_on_disconnected(struct ADC_client* client)
 		client->con = 0;
 	}
 	ADC_client_set_state(client, ps_none);
+	ADC_client_roster_clear(client);
 
 	/* Notify the owner that the connection is gone. Without this an unexpected
 	   drop (peer reset, recv error) leaves the client with a NULL connection but
@@ -1992,6 +2112,8 @@ void ADC_client_disconnect(struct ADC_client* client)
 		net_con_close(client->con);
 		client->con = 0;
 	}
+
+	ADC_client_roster_clear(client);
 }
 
 /** Number of base32 characters a SHA-256 digest encodes to. */

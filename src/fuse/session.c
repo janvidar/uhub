@@ -53,11 +53,10 @@ static void set_string(char** target, const char* value)
 /**
  * Take in one BINF.
  *
- * The client library reports a join, but never an update -- it keeps no roster
- * of its own to diff against (see ADC_CLIENT_USER_UPDATE in adcclient.h). The
- * raw line is the only place both are visible, so the roster is driven from
- * there and the join event is left alone. It also means the mount stores the
- * line as it arrived, which is what users/<cid>/inf hands back.
+ * The client library reports joins and updates, but as an ADC_user, which
+ * models only the fields it reads. The mount keeps every field -- the line as
+ * it arrived is what users/<cid>/inf hands back -- so its roster is driven from
+ * the raw line and the join and update events are left alone.
  */
 static void session_on_inf(struct fs_session* session, const char* line)
 {
