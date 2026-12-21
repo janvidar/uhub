@@ -148,6 +148,7 @@ const tcc_sources = [_][]const u8{
     "test_connect.tcc",
     "test_credentials.tcc",
     "test_eventqueue.tcc",
+    "test_floodctl.tcc",
     "test_fuse_chatlog.tcc",
     "test_fuse_config.tcc",
     "test_fuse_filelist.tcc",

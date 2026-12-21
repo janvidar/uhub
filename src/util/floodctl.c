@@ -43,8 +43,9 @@ int  flood_control_check(struct flood_control* data, size_t max_count, size_t ti
 	// increase hit count
 	data->count++;
 
-	// did we overflow the limits yet?
-	if (data->count < max_count)
+	// did we overflow the limits yet? max_count messages are allowed in the
+	// window, so it is the one after them that is the flood.
+	if (data->count <= max_count)
 		return 0;
 
 	// if we continue sending spam messages we extend the flood interval
