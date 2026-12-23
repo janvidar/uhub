@@ -221,6 +221,7 @@ struct hub_link
 	int granted_node_id;                    /* coordinator side: window index granted to this link, or -1 */
 	int window_requested;                   /* member side: we sent LWRQ here and await LWIN */
 	int tls_pending;                        /* outbound: TLS handshake under way, LCHA not sent yet */
+	char peer_key[80];                      /* TCP links: the peer's link key, once checked against link_keys */
 	char secret[LINK_TLS_SECRET_LEN + 1];   /* TCP links: the handshake key, exported from this TLS session; empty = link_secret */
 };
 
@@ -1294,8 +1295,37 @@ static int link_tls_authenticate(struct hub_link* link)
 	for (i = 0; i < sizeof(exported); i++)
 		snprintf(link->secret + 2 * i, 3, "%02x", exported[i]);
 	OPENSSL_cleanse(exported, sizeof(exported));
+	memcpy(link->peer_key, key, sizeof(link->peer_key));
 	LOG_INFO("link: %s authenticated by link key %s", link->peer_desc, key);
 	return 0;
+}
+
+void link_check_keys(struct hub_info* hub)
+{
+	struct hub_link* link;
+	struct node* cursor;
+
+	if (!g_links)
+		return;
+
+	/* Closing a link removes it from the list, and its users' departure is told
+	   to the other links; so start over after each one. */
+	do
+	{
+		LIST_FOREACH_SAFE(struct hub_link*, link, g_links, cursor,
+		{
+			/* No key: a Unix-socket link, or one still in its TLS handshake,
+			   which is checked against the new list when that completes. */
+			if (*link->peer_key && !link_key_pinned(hub->config->link_keys, link->peer_key))
+				break;
+		});
+		if (link)
+		{
+			LOG_WARN("link: closing the link with %s: its link key %s is no longer in link_keys",
+				link->peer_desc, link->peer_key);
+			link_disconnect(link);
+		}
+	} while (link);
 }
 
 /* A TCP link needs TLS and pinned keys; say which is missing. */

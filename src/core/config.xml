@@ -151,10 +151,10 @@
 	<option name="worker_socket_dir" type="string" default="/tmp">
 		<short>Directory for inter-worker link sockets</short>
 		<description><![CDATA[
-			Directory in which the master creates the Unix domain sockets that worker processes use to
-			link to each other (one per worker). Must be a short path (the socket path is limited to about
-			108 bytes) on a local filesystem, and should be private to the hub user. Only used when
-			workers is greater than 1.
+			Directory in which the master creates a private directory, readable by the hub user only and
+			with a new random name each time, for the Unix domain sockets that worker processes use to
+			link to each other. Must be a short path (at most 67 characters) on a local filesystem. Only
+			used when workers is greater than 1.
 		]]></description>
 		<since>0.7.0</since>
 	</option>
@@ -229,6 +229,7 @@
 			must present a certificate whose key is listed, and a hub this one dials must answer with
 			one. Each hub prints its own link key at startup ("Link key: ..."). It is the key, not the
 			certificate, that is pinned, so renewing a certificate on the same key keeps links up.
+			Removing a key and reloading the configuration closes the link with that hub.
 			</p>
 			<p>
 			TCP links need TLS (tls_enable) on both ends. With this empty, this hub neither accepts nor
@@ -1102,8 +1103,8 @@
 			to retain everything.
 			</p>
 			<p>
-			This bounds the burst a client can ask for: a client subscribing from the
-			beginning of a board receives every retained entry at once.
+			A client subscribing from the beginning of a board receives every retained
+			entry, sent a part at a time as fast as it reads them.
 			</p>
 		]]></description>
 		<since>0.8.0</since>

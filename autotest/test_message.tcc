@@ -165,6 +165,35 @@ EXO_TEST(adc_message_parse_13, {
 	return msg == NULL;
 });
 
+/* An F message with n features; whether it is accepted. */
+static int feature_cast_accepted(int n)
+{
+	char line[1024];
+	struct adc_message* msg;
+	int i;
+	int ok;
+	strcpy(line, "FMSG AAAB ");
+	for (i = 0; i < n; i++)
+		strcat(line, (i & 1) ? "-NAT0" : "+TCP4");
+	strcat(line, " Hello\n");
+	msg = adc_msg_parse_verify(g_user, line, strlen(line));
+	ok = msg != NULL;
+	if (msg)
+	{
+		char* text = adc_msg_get_argument(msg, 0);
+		ok = text && strcmp(text, "Hello") == 0;
+		hub_free(text);
+	}
+	adc_msg_free(msg);
+	return ok;
+}
+
+EXO_TEST(adc_message_feature_cast_limit, {
+	return feature_cast_accepted(ADC_FEATURE_CAST_MAX)
+		&& !feature_cast_accepted(ADC_FEATURE_CAST_MAX + 1)
+		&& !feature_cast_accepted(150);
+});
+
 EXO_TEST(adc_message_parse_14, {
 	struct adc_message* msg = adc_msg_parse_verify(g_user, "FMSG AAAB +jall Hello\\sWorld!\n", 30);
 	int ok = msg != NULL;

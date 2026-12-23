@@ -419,7 +419,7 @@ EXO_TEST(bbs_subscribe_records_subscription, {
 		return 0;
 	board = bbs_board_find(bh->bbs, "announcements");
 	sub = bbs_user_subscription(bu_guest, board);
-	return sub && sub->cursor == 1786438120;
+	return sub && sub->position.ts == 1786438120;
 });
 
 /* Resuming from the highest timestamp seen re-delivers that second. */
@@ -597,7 +597,116 @@ EXO_TEST(bbs_subscribe_cursor_follows_what_was_sent, {
 		return 0;
 	board = bbs_board_find(bh->bbs, "bounded");
 	sub = bbs_user_subscription(bu_guest, board);
-	return sub && sub->cursor == 6000;
+	return sub && !sub->replaying && sub->position.ts == 6000;
+});
+
+/* -- long replays ------------------------------------------------------- */
+
+#define BBS_LONG 3000
+
+/* A board whose backlog is several times the send queue, one entry a second. */
+static int bbs_long_board(void)
+{
+	int i;
+	if (!bbs_add_board("board long post=guest") || !bbs_add_board("board other"))
+		return 0;
+	for (i = 0; i < BBS_LONG; i++)
+	{
+		char tth[BBS_TTH_LEN + 1];
+		char subject[16];
+		int n = i;
+		int j;
+		memset(tth, 'A', BBS_TTH_LEN);
+		tth[BBS_TTH_LEN] = 0;
+		for (j = 0; j < 4; j++, n /= 26)
+			tth[j] = (char) ('A' + n % 26);
+		snprintf(subject, sizeof(subject), "n%d", i);
+		if (!bbs_seed("long", tth, 0, subject, 10000 + i))
+			return 0;
+	}
+	return 1;
+}
+
+/* The client reads all that is queued, again and again, until nothing follows.
+   Returns how many entries came, or -1 if they were not in order from first or
+   more than the soft limit was ever queued. */
+static int bbs_read_all(struct hub_user* user, int first)
+{
+	int seen = 0;
+	while (tu_queue_count(user))
+	{
+		struct adc_message* msg;
+		if (ioq_send_get_bytes(user->send_queue) > (size_t) bh->config->max_send_buffer_soft)
+			return -1;
+		LIST_FOREACH(struct adc_message*, msg, user->send_queue->queue,
+		{
+			char want[16];
+			snprintf(want, sizeof(want), " SJn%d ", first + seen);
+			if (!strstr(msg->cache, want))
+				return -1;
+			seen++;
+		});
+		tu_queue_clear(user);
+		bbs_replay_continue(bh, user);
+	}
+	return seen;
+}
+
+EXO_TEST(bbs_replay_long_is_paged, {
+	if (!(bbs_fresh() && bbs_long_board() && bbs_hbbl(bu_guest, "HBBL BDlong TS0\n") == 0))
+		return 0;
+	return tu_queue_count(bu_guest) < BBS_LONG && bbs_read_all(bu_guest, 0) == BBS_LONG;
+});
+
+/* A client that does not read gets no more by asking again, for this board or
+   another. */
+EXO_TEST(bbs_replay_unread_does_not_grow, {
+	struct adc_message* cmd;
+	size_t before;
+	int i;
+	if (!(bbs_fresh() && bbs_long_board() && bbs_seed("other", BBS_TTH_B, 0, "x", 5)
+		&& bbs_hbbl(bu_guest, "HBBL BDlong TS0\n") == 0))
+		return 0;
+	before = tu_queue_count(bu_guest);
+	for (i = 0; i < 20; i++)
+	{
+		const char* line = (i & 1) ? "HBBL BDlong TS0\n" : "HBBL BDother TS0\n";
+		cmd = adc_msg_parse(line, strlen(line));
+		if (bbs_handle_subscribe(bh, bu_guest, cmd) != 0)
+			return 0;
+		adc_msg_free(cmd);
+	}
+	return tu_queue_count(bu_guest) == before;
+});
+
+/* A post made during a replay arrives at the end of it, once: sooner, and a
+   client that leaves halfway would resume after entries it never got. */
+EXO_TEST(bbs_replay_holds_new_posts_back, {
+	struct adc_message* cmd;
+	const char* line = "HBBP BDlong TR" BBS_TTH_B " SI5 SJn3000\n";
+	size_t before;
+	int ok;
+	if (!(bbs_fresh() && bbs_long_board()))
+		return 0;
+	uman_add(bh->users, bu_guest);
+	if (bbs_hbbl(bu_guest, "HBBL BDlong TS0\n") != 0)
+		return 0;
+	before = tu_queue_count(bu_guest);
+	cmd = adc_msg_parse(line, strlen(line));
+	ok = bbs_handle_post(bh, bu_guest, cmd) == 0;
+	adc_msg_free(cmd);
+	return ok && tu_queue_count(bu_guest) == before
+		&& bbs_read_all(bu_guest, 0) == BBS_LONG + 1;
+});
+
+/* Cancelling stops what is left of the replay. */
+EXO_TEST(bbs_replay_cancelled, {
+	if (!(bbs_fresh() && bbs_long_board()
+		&& bbs_hbbl(bu_guest, "HBBL BDlong TS0\n") == 0
+		&& bbs_hbbl(bu_guest, "HBBL BDlong RM1\n") == 0))
+		return 0;
+	bbs_replay_continue(bh, bu_guest);
+	return tu_queue_count(bu_guest) == 0;
 });
 
 /* A negative timestamp is not a way to ask for something before the beginning. */

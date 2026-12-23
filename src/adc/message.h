@@ -28,6 +28,10 @@
 
 struct hub_user;
 
+/* Longest feature list of an F message ("+TCP4-NAT0..."); one with more is
+   not a valid message. Real clients name one or two. */
+#define ADC_FEATURE_CAST_MAX 16
+
 struct adc_message
 {
 	fourcc_t cmd;

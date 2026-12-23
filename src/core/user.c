@@ -337,10 +337,12 @@ int user_set_feature_cast_support(struct hub_user* u, char feature[4])
 		u->feature_cast = list_create();
 	}
 
-	if (!u->feature_cast)
-	{
-		return 0; /* OOM! */
-	}
+	/* Every feature cast is matched against this list, so it holds each
+	   feature once, and no more of them than any real client has. */
+	if (user_have_feature_cast_support(u, feature))
+		return 1;
+	if (list_size(u->feature_cast) >= USER_FEATURE_CAST_MAX)
+		return 0;
 
 	list_append(u->feature_cast, hub_strndup(feature, 4));
 	return 1;

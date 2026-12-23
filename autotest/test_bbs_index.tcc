@@ -32,12 +32,13 @@ static int bbs_add(const char* board, const char* tth, const char* parent, time_
 
 /* Replay collector. */
 static int bbs_seen = 0;
+static int bbs_limit = 0; /* stop after this many, 0 = never */
 static struct bbs_entry bbs_last;
 static struct bbs_entry bbs_first;
 static int bbs_order_ok = 0;
 static time_t bbs_prev_ts = 0;
 
-static void bbs_collect(const struct bbs_entry* entry, void* ptr)
+static int bbs_collect(const struct bbs_entry* entry, void* ptr)
 {
 	(void) ptr;
 	if (bbs_seen == 0)
@@ -52,16 +53,19 @@ static void bbs_collect(const struct bbs_entry* entry, void* ptr)
 	bbs_prev_ts = entry->ts;
 	bbs_last = *entry;
 	bbs_seen++;
+	return bbs_limit && bbs_seen >= bbs_limit;
 }
 
 static int bbs_replay(const char* board, time_t from)
 {
+	struct bbs_position pos = { from, 0 };
 	bbs_seen = 0;
 	bbs_order_ok = 0;
 	bbs_prev_ts = 0;
 	memset(&bbs_first, 0, sizeof(bbs_first));
 	memset(&bbs_last, 0, sizeof(bbs_last));
-	return bbs_index_replay(bbs_idx, board, from, &bbs_collect, 0);
+	bbs_limit = 0;
+	return bbs_index_replay(bbs_idx, board, &pos, &bbs_collect, 0) == 0 ? bbs_seen : -1;
 }
 
 /*
@@ -329,6 +333,35 @@ EXO_TEST(bbs_index_replay_future_cursor, {
 	return bbs_replay("general", 2000000000) == 0;
 });
 
+/* Stopped and continued, a replay passes every entry once -- also where several
+   share a timestamp. */
+EXO_TEST(bbs_index_replay_in_parts, {
+	struct bbs_position pos = { 0, 0 };
+	int i;
+	int more = 1;
+	int calls = 0;
+	if (!idx_fresh())
+		return 0;
+	for (i = 0; i < 7; i++)
+	{
+		char tth[BBS_TTH_LEN + 1];
+		memset(tth, 'A' + i, BBS_TTH_LEN);
+		tth[BBS_TTH_LEN] = 0;
+		if (!bbs_add("general", tth, 0, 1000 + i / 4))
+			return 0;
+	}
+	for (i = 0; more == 1; calls++)
+	{
+		bbs_seen = 0;
+		bbs_limit = 2;
+		more = bbs_index_replay(bbs_idx, "general", &pos, &bbs_collect, 0);
+		if (bbs_seen && bbs_first.tth[0] != 'A' + i)
+			return 0;
+		i += bbs_seen;
+	}
+	return more == 0 && i == 7 && calls == 4;
+});
+
 EXO_TEST(bbs_index_replay_unknown_board, {
 	if (!idx_general_five())
 		return 0;
@@ -461,11 +494,12 @@ EXO_TEST(bbs_index_prune_zero_retains_everything, {
 
 EXO_TEST(bbs_index_null_index, {
 	struct bbs_entry e;
+	struct bbs_position pos = { 0, 0 };
 	bbs_entry_init(&e, TTH_A, 0, "nope");
 	return bbs_index_append(0, "general", &e, 1, 0) == bbs_index_error
 		&& bbs_index_lookup(0, "general", TTH_A, 0) == bbs_index_error
 		&& bbs_index_withdraw(0, "general", TTH_A, 1, 0) == bbs_index_error
-		&& bbs_index_replay(0, "general", 0, &bbs_collect, 0) == -1
+		&& bbs_index_replay(0, "general", &pos, &bbs_collect, 0) == -1
 		&& bbs_index_stats(0, "general", 0, 0, 0) == -1;
 });
 

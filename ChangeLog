@@ -238,6 +238,18 @@ Security:
 - users.conf, mod_auth_simple and other configuration files were cut off after
   64 KiB without a word, so later bans did not apply and later accounts could be
   used without a password. They are now read whole.
+- A few guests sending feature casts with hundreds of features could stall the
+  hub. An F message may now name at most 16 features, and the hub keeps 32 from
+  a user's SU field.
+- Removing a key from link_keys and reloading now closes the link with that hub;
+  it used to stay up, with full privileges, until it dropped by itself.
+- A client that did not read could have board backlogs queued over and over,
+  until the hub ran out of memory. A backlog is now sent a part at a time, as
+  the client reads it.
+- The directory for the sockets of a multi-worker hub had a predictable name,
+  and one that already existed was used as it was, so a local user could take
+  over the links between the workers. It now gets a random name and is always
+  created by the hub.
 - Registered nicks could be used without a password, with guest rights, when the
   accounts were unavailable: an unreadable default users.db, a missing
   mod_auth_simple file, a damaged or locked mod_auth_sqlite database, or an

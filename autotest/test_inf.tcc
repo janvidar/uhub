@@ -1,3 +1,4 @@
+#include "uhub_limits.h"
 #include "util/memory.h"
 #include "adc/message.h"
 #include "adc/sid.h"
@@ -349,6 +350,31 @@ static int check_su_strip(const char* line, const char* expect_su)
 	user_clear_feature_cast_support(inf_user);
 	return ok;
 }
+
+/* Each feature is kept once, and only so many of them: every feature cast is
+   matched against the list. */
+EXO_TEST(inf_su_list_is_bounded, {
+	char line[2048];
+	struct adc_message* msg;
+	int i;
+	int ok;
+	inf_reset();
+	strcpy(line, "BINF AAAB SUTCP4");
+	for (i = 0; i < 100; i++)
+		strcat(line, ",TCP4");
+	for (i = 0; i < 100; i++)
+		snprintf(line + strlen(line), 8, ",ZZ%02d", i);
+	strcat(line, "\n");
+	msg = adc_msg_parse(line, strlen(line));
+	hub_handle_info_common(inf_user, msg);
+	adc_msg_free(msg);
+	ok = list_size(inf_user->feature_cast) == USER_FEATURE_CAST_MAX
+		&& user_have_feature_cast_support(inf_user, "TCP4")
+		&& user_have_feature_cast_support(inf_user, "ZZ30")
+		&& !user_have_feature_cast_support(inf_user, "ZZ31");
+	user_clear_feature_cast_support(inf_user);
+	return ok;
+});
 
 EXO_TEST(inf_su_adc0_only,  { inf_reset(); return check_su_strip("BINF AAAB SUADC0\n", NULL); });
 EXO_TEST(inf_su_adc0_first, { inf_reset(); return check_su_strip("BINF AAAB SUADC0,TCP4,UDP4\n", "TCP4,UDP4"); });

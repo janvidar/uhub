@@ -111,6 +111,10 @@
 /* How large a user's INF may grow through updates (or twice max_recv_buffer, if
    that is more). Everyone who logs in is sent all of them. */
 #define MAX_INF_SIZE 8192
+
+/* Features kept from the SU field of one user's INF, for matching feature
+   casts. Real clients announce around ten. */
+#define USER_FEATURE_CAST_MAX 32
 #define MAX_SEND_BUF 65535
 
 #endif /* HAVE_UHUB_LIMITS_H */

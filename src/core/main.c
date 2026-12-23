@@ -178,7 +178,7 @@ void shutdown_signal_handlers(struct hub_info* hub)
 static int   g_worker_index = -1; /* >= 0 inside a worker, else master/single */
 static int   g_worker_count = 0;
 static char  g_worker_secret[33] = {0};
-static char  g_worker_dir[80] = {0};
+static char  g_worker_dir[80] = {0}; /* leaves room for "/wN.sock" in a sun_path */
 static pid_t* g_worker_pids = 0;
 static volatile sig_atomic_t g_master_stop = 0;
 
@@ -241,7 +241,8 @@ int main_loop(); /* forward */
 static int run_master(int n)
 {
 	struct hub_config cfg;
-	char dir[80];
+	char dir[sizeof(g_worker_dir)];
+	int len;
 	unsigned char rnd[16];
 	struct sigaction act;
 	int i;
@@ -249,11 +250,18 @@ static int run_master(int n)
 
 	if (read_config(arg_config, &cfg, !arg_have_config) == -1)
 		return -1;
-	snprintf(dir, sizeof(dir), "%s/uhub-%d", cfg.worker_socket_dir, (int) getpid());
+	len = snprintf(dir, sizeof(dir), "%s/uhub-XXXXXX", cfg.worker_socket_dir);
 	free_config(&cfg);
+	if (len < 0 || (size_t) len >= sizeof(dir))
+	{
+		LOG_FATAL("Unable to create worker socket directory: worker_socket_dir is too long");
+		return -1;
+	}
 
-	/* Private runtime directory for the inter-worker sockets. */
-	if (mkdir(dir, 0700) == -1 && errno != EEXIST)
+	/* Private runtime directory for the inter-worker sockets. mkdtemp() makes a
+	   new one (mode 0700) or fails: with a name another user could guess and
+	   create first, that user would own the directory the sockets are in. */
+	if (!mkdtemp(dir))
 	{
 		LOG_FATAL("Unable to create worker socket directory %s: %s", dir, strerror(errno));
 		return -1;
@@ -264,6 +272,7 @@ static int run_master(int n)
 	if (RAND_bytes(rnd, sizeof(rnd)) != 1)
 	{
 		LOG_FATAL("Unable to generate worker link secret");
+		rmdir(dir);
 		return -1;
 	}
 	for (i = 0; i < (int) sizeof(rnd); i++)

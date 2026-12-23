@@ -675,60 +675,71 @@ void bbs_subscriptions_reattach(struct hub_info* hub)
 	});
 }
 
-/* The replay burst reuses the send-queue bypass that the user list at login
-   uses: a subscription from the start of a board is one large, bounded batch,
-   and bbs_max_posts_per_board is what bounds it. */
+/* How much may be waiting in a user's send queue before a replay pauses. Half
+   the soft limit, which leaves the rest for ordinary traffic. */
+static size_t bbs_replay_limit(struct hub_info* hub)
+{
+	return MIN(get_max_send_queue_soft(hub), get_max_send_queue(hub)) / 2;
+}
+
 struct bbs_replay_state
 {
 	struct hub_info* hub;
 	struct hub_user* user;
 	const char* board;
-	time_t highest;
+	size_t limit;
 };
 
-static void bbs_replay_entry(const struct bbs_entry* entry, void* ptr)
+static int bbs_replay_entry(const struct bbs_entry* entry, void* ptr)
 {
 	struct bbs_replay_state* state = (struct bbs_replay_state*) ptr;
 
-	/* A disconnect mid-replay (a send queue that overflowed) clears the
-	   connection; stop writing to a user that is on its way out. */
-	if (!state->user->connection)
-		return;
-
 	bbs_send_entry(state->hub, state->user, state->board, entry);
-	if (entry->ts > state->highest)
-		state->highest = entry->ts;
+	return ioq_send_get_bytes(state->user->send_queue) >= state->limit;
 }
 
-static void bbs_replay(struct hub_info* hub, struct hub_user* user,
-                       struct bbs_board* board, struct bbs_subscription* sub, time_t from)
+void bbs_replay_continue(struct hub_info* hub, struct hub_user* user)
 {
+	struct bbs_subscription* sub;
+	struct node* cursor;
 	struct bbs_replay_state state;
-	int was_bypassing = user_flag_get(user, flag_user_list);
+	int was_bypassing;
+
+	if (!user->bbs_subs || !user->connection || user_is_disconnecting(user) || !bbs_is_enabled(hub))
+		return;
 
 	state.hub = hub;
 	state.user = user;
-	state.board = board->name;
-	state.highest = from;
+	state.limit = bbs_replay_limit(hub);
 
+	/* The limit above is what bounds this, not the one that disconnects. */
+	was_bypassing = user_flag_get(user, flag_user_list);
 	user_flag_set(user, flag_user_list);
-	bbs_index_replay(hub->bbs->index, board->name, from, &bbs_replay_entry, &state);
+
+	LIST_FOREACH_SAFE(struct bbs_subscription*, sub, user->bbs_subs, cursor,
+	{
+		if (!sub->replaying || !sub->board)
+			continue;
+		if (ioq_send_get_bytes(user->send_queue) >= state.limit)
+			break;
+		state.board = sub->board->name;
+		sub->replaying = bbs_index_replay(hub->bbs->index, state.board, &sub->position, &bbs_replay_entry, &state) == 1;
+	});
+
 	if (!was_bypassing)
 		user_flag_unset(user, flag_user_list);
+}
 
-	sub->cursor = state.highest;
-
-	/* A small replay rides the ordinary deferred write, which coalesces it with
-	   whatever else the iteration queues. A large one is drained here instead:
-	   left sitting in the queue it would exceed max_send_buffer, and the next
-	   message routed to this user would trip the hard limit and disconnect them
-	   mid-catch-up. This is what on_login_success() does with the user list, and
-	   for the same reason. */
-	if (user->connection && ioq_send_get_bytes(user->send_queue) > get_max_send_queue_soft(hub))
-	{
-		if (handle_net_write(user))
-			hub_disconnect_user(hub, user, quit_send_queue);
-	}
+/* Start replaying a board. What does not fit in the send queue now follows as
+   the client reads (handle_net_write), so a client that does not read holds no
+   more of the hub's memory than one page, however often it asks. */
+static void bbs_replay(struct hub_info* hub, struct hub_user* user,
+                       struct bbs_subscription* sub, time_t from)
+{
+	sub->position.ts = from;
+	sub->position.rowid = 0;
+	sub->replaying = 1;
+	bbs_replay_continue(hub, user);
 }
 
 int bbs_handle_subscribe(struct hub_info* hub, struct hub_user* user, struct adc_message* cmd)
@@ -845,7 +856,7 @@ int bbs_handle_subscribe(struct hub_info* hub, struct hub_user* user, struct adc
 
 	/* A second HBBL for a board already subscribed replaces the first rather
 	   than adding to it, and replays from the newly requested timestamp. */
-	bbs_replay(hub, user, board, sub, from);
+	bbs_replay(hub, user, sub, from);
 	ret = 0;
 
 done:
@@ -871,11 +882,19 @@ static void bbs_broadcast_entry(struct hub_info* hub, struct hub_user* author,
 
 	LIST_FOREACH(struct hub_user*, user, hub->users->list,
 	{
-		if (!bbs_user_subscription(user, board))
+		struct bbs_subscription* sub = bbs_user_subscription(user, board);
+		if (!sub)
 			continue;
-		bbs_send_entry(hub, user, board->name, entry);
 		if (user == author)
 			author_served = 1;
+
+		/* A replay under way gets to this entry in its turn. Sent now, it would
+		   move the client's resumption point past what it has yet to receive.
+		   (A tombstone in the second the replay has reached may sort behind it,
+		   so that one is sent.) */
+		if (sub->replaying && entry->ts > sub->position.ts)
+			continue;
+		bbs_send_entry(hub, user, board->name, entry);
 	});
 
 	if (author && !author_served)

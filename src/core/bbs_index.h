@@ -81,8 +81,9 @@ struct bbs_entry
 	int removed;                  /**<< "RM": non-zero once the post is withdrawn. */
 };
 
-/** Called once per entry during a replay, in non-decreasing order of ts. */
-typedef void (*bbs_index_callback)(const struct bbs_entry* entry, void* ptr);
+/** Called once per entry during a replay, in non-decreasing order of ts. Returns
+    non-zero to stop after this entry. */
+typedef int (*bbs_index_callback)(const struct bbs_entry* entry, void* ptr);
 
 /**
  * Open (creating if necessary) the index database.
@@ -152,14 +153,27 @@ extern enum bbs_index_result bbs_index_withdraw(struct bbs_index* index, const c
                                                 struct bbs_entry* out);
 
 /**
- * Replay a board from a timestamp.
- *
- * Every entry whose ts is greater than or equal to @p from, tombstones
- * included, in non-decreasing order of ts.
- *
- * @return the number of entries passed to @p callback, or -1 on failure.
+ * A place in the stream of a board. To start from a timestamp, set ts to it and
+ * rowid to 0: that includes the entries of that very second.
  */
-extern int bbs_index_replay(struct bbs_index* index, const char* board, time_t from,
+struct bbs_position
+{
+	time_t ts;
+	int64_t rowid; /**<< Tells entries with the same timestamp apart. */
+};
+
+/**
+ * Replay a board from a position.
+ *
+ * Every entry after @p pos, tombstones included, in non-decreasing order of ts,
+ * until the end of the board or until @p callback returns non-zero. @p pos is
+ * moved to the last entry passed to the callback, so that another call goes on
+ * from there.
+ *
+ * @return 1 if the callback stopped the replay, 0 at the end of the board, or
+ *         -1 on failure.
+ */
+extern int bbs_index_replay(struct bbs_index* index, const char* board, struct bbs_position* pos,
                             bbs_index_callback callback, void* ptr);
 
 #endif /* HAVE_UHUB_BBS_INDEX_H */

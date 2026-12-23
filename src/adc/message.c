@@ -359,6 +359,7 @@ static struct adc_message* adc_msg_parse_ex(const char* line, size_t length, int
 	int ok = 1;
 	int need_terminate = 0;
 	struct linked_list* feature_cast_list;
+	size_t features = 0;
 
 	if (length < 4)
 		return NULL;
@@ -487,7 +488,12 @@ static struct adc_message* adc_msg_parse_ex(const char* line, size_t length, int
 					else
 						feature_cast_list = command->feature_cast_exclude;
 
-					if (n + 4 > length)
+					/* Matching costs one lookup per feature per user, so the list
+					   is kept short. Refused rather than cut: a feature left out
+					   would send the message to the wrong users. Duplicates
+					   count, since the length of the list is what locates the
+					   arguments that follow (adc_msg_get_arg_offset). */
+					if (n + 4 > length || ++features > ADC_FEATURE_CAST_MAX)
 					{
 						ok = 0;
 						break;

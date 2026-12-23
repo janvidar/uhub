@@ -23,6 +23,7 @@
 #include "network/backend.h"
 #include "network/connection.h"
 #include "network/network.h"
+#include "core/bbs.h"
 #include "core/config.h"
 #include "core/hub.h"
 #include "core/netevent.h"
@@ -130,6 +131,19 @@ int handle_net_write(struct hub_user* user)
 
 	if (ret < 0)
 		return quit_socket_error;
+
+	/* Room for more of a board replay. One page per call, so that a client that
+	   reads quickly does not keep the loop from everyone else: what is queued
+	   here waits for the write event asked for below, and flag_dirty keeps it
+	   out of the write queue, which may be the caller's to walk. */
+	if (user->bbs_subs)
+	{
+		int was_dirty = user_flag_get(user, flag_dirty);
+		user_flag_set(user, flag_dirty);
+		bbs_replay_continue(user->hub, user);
+		if (!was_dirty)
+			user_flag_unset(user, flag_dirty);
+	}
 
 	if (ioq_send_get_bytes(user->send_queue))
 	{

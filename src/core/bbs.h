@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <time.h>
 
+#include "core/bbs_index.h"
 #include "util/credentials.h"
 
 struct adc_message;
@@ -181,15 +182,16 @@ extern void bbs_send_board_list(struct hub_info* hub, struct hub_user* user);
 /**
  * A session's standing request to receive a board's index entries.
  *
- * The cursor is the point the session has been sent up to. It exists so that a
- * re-subscription can be told from a fresh one; the stream itself needs no
- * state, because an accepted post goes out to every subscriber as it arrives.
+ * An accepted post goes out to every subscriber as it arrives, so the stream
+ * needs no state of its own once the backlog has been replayed. The replay does:
+ * it is sent a page at a time, as fast as the client reads.
  */
 struct bbs_subscription
 {
 	struct bbs_board* board;
 	char name[BBS_MAX_BOARD_NAME + 1]; /**<< The board's name, to find it again after a reload. */
-	time_t cursor;
+	int replaying;                /**<< 1 until the backlog has been sent. */
+	struct bbs_position position; /**<< How far the replay has come. */
 };
 
 /**
@@ -201,6 +203,12 @@ struct bbs_subscription
  */
 extern int bbs_handle_subscribe(struct hub_info* hub, struct hub_user* user,
                                 struct adc_message* cmd);
+
+/**
+ * Send more of the replays a session is waiting for, up to what its send queue
+ * may hold. Called as the queue drains.
+ */
+extern void bbs_replay_continue(struct hub_info* hub, struct hub_user* user);
 
 /**
  * Handle an "HBBP": submit a post, or withdraw one.

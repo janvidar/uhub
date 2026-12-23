@@ -196,6 +196,12 @@ extern int link_dial_adopt(struct hub_info* hub, struct net_connection* con, con
 extern int link_key_pinned(const char* keys, const char* key);
 
 /**
+ * Close every TCP link whose peer's key is no longer in link_keys. Called when
+ * the configuration has been (re)loaded, so that removing a key revokes it.
+ */
+extern void link_check_keys(struct hub_info* hub);
+
+/**
  * Start hub-to-hub linking: initiate the outbound link if link_peer is set
  * (requires link_secret). Incoming links arrive on the normal hub port and are
  * detected by probe.c. No-op when link_peer is not configured.

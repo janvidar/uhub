@@ -370,24 +370,25 @@ enum bbs_index_result bbs_index_withdraw(struct bbs_index* index, const char* bo
 	return bbs_index_ok;
 }
 
-int bbs_index_replay(struct bbs_index* index, const char* board, time_t from,
+int bbs_index_replay(struct bbs_index* index, const char* board, struct bbs_position* pos,
                      bbs_index_callback callback, void* ptr)
 {
 	sqlite3_stmt* stmt = NULL;
 	struct bbs_entry entry;
-	int count = 0;
+	int ret;
+	int stopped = 0;
 
-	if (!index || !board || !callback)
+	if (!index || !board || !pos || !callback)
 		return -1;
 
-	/* Greater than *or equal to*: a client resumes from the highest timestamp
-	   it has seen rather than one second later, because timestamps are not
-	   unique and a post accepted in the same second would otherwise be skipped.
-	   The cost is that the final second arrives twice, which the client
-	   discards by hash. */
+	/* A client resumes from the highest timestamp it has seen, and gets that
+	   whole second again (rowid 0): timestamps are not unique, and a post
+	   accepted in the same second would otherwise be skipped. The client
+	   discards the duplicates by hash. */
 	if (sqlite3_prepare_v2(index->db,
-			"SELECT " BBS_SELECT_COLUMNS " FROM bbs_post"
-			" WHERE board = ? AND ts >= ? ORDER BY ts ASC, rowid ASC;",
+			"SELECT " BBS_SELECT_COLUMNS ", rowid FROM bbs_post"
+			" WHERE board = ?1 AND ts >= ?2 AND (ts > ?2 OR rowid > ?3)"
+			" ORDER BY ts ASC, rowid ASC;",
 			-1, &stmt, NULL) != SQLITE_OK)
 	{
 		LOG_ERROR("bbs_index_replay: %s", sqlite3_errmsg(index->db));
@@ -395,15 +396,24 @@ int bbs_index_replay(struct bbs_index* index, const char* board, time_t from,
 	}
 
 	sqlite3_bind_text(stmt, 1, board, -1, SQLITE_STATIC);
-	sqlite3_bind_int64(stmt, 2, (sqlite3_int64) from);
+	sqlite3_bind_int64(stmt, 2, (sqlite3_int64) pos->ts);
+	sqlite3_bind_int64(stmt, 3, (sqlite3_int64) pos->rowid);
 
-	while (sqlite3_step(stmt) == SQLITE_ROW)
+	while (!stopped && (ret = sqlite3_step(stmt)) == SQLITE_ROW)
 	{
 		bbs_entry_read(&entry, stmt);
-		callback(&entry, ptr);
-		count++;
+		pos->ts = entry.ts;
+		pos->rowid = (int64_t) sqlite3_column_int64(stmt, sqlite3_column_count(stmt) - 1);
+		stopped = callback(&entry, ptr);
+	}
+
+	if (!stopped && ret != SQLITE_DONE)
+	{
+		LOG_ERROR("bbs_index_replay: %s", sqlite3_errmsg(index->db));
+		sqlite3_finalize(stmt);
+		return -1;
 	}
 
 	sqlite3_finalize(stmt);
-	return count;
+	return stopped ? 1 : 0;
 }

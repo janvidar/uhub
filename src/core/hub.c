@@ -1829,6 +1829,9 @@ void hub_set_variables(struct hub_info* hub, struct acl_handle* acl)
 			adc_msg_add_argument(hub->command_support, ADC_SUP_FLAG_ADD ADC_EXT_UCMD);
 	}
 
+	/* After a reload: a hub whose key was taken out of link_keys goes. */
+	link_check_keys(hub);
+
 	hub_free(server);
 }
 

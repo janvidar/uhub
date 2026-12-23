@@ -13,6 +13,8 @@
 #  4. A nick with an embedded newline, given to the slave, cannot inject a
 #     command into its master link (issue #128): the injected LBAN never
 #     reaches A, so the nick it names can still log in there.
+#  5. Reloading A leaves the link alone while S's key is listed, and closes it,
+#     for good, once the key has been removed.
 #
 # Scenario 2 speaks the link protocol over bash's /dev/tcp, scenario 3 over
 # openssl s_client, since no real hub would send those lines.
@@ -197,6 +199,27 @@ if wait_for "link established" "$DIR/hubS.log" 5 && "$ADC" "$HUBS" --nick regula
 	ok "the slave still logs in an ordinary nick through the master"
 else
 	bad "an ordinary login on the slave failed afterwards (see $DIR/regular.log / $DIR/hubS.log)"
+fi
+
+# --- 5: revoking a key ---
+kill -HUP "${HUB_PIDS[0]}"; sleep 1
+if [ "$(established_count)" = "$BASE" ] && ! grep -q "no longer in link_keys" "$DIR/hubA.log"; then
+	ok "a reload with the key still listed keeps the link"
+else
+	bad "a reload disturbed the link (see $DIR/hubA.log)"
+fi
+sed -i "s|^link_keys = .*|link_keys = $LT_LINKKEY_a|" "$DIR/hub_a.conf"
+kill -HUP "${HUB_PIDS[0]}"
+if wait_for "no longer in link_keys" "$DIR/hubA.log" 30 && wait_for "trying .* again" "$DIR/hubS.log" 30; then
+	ok "removing the key and reloading closes the link"
+else
+	bad "the link outlived its key (see $DIR/hubA.log)"
+fi
+sleep 3
+if [ "$(established_count)" = "$BASE" ]; then
+	ok "the revoked hub cannot link again"
+else
+	bad "the revoked hub linked again (see $DIR/hubA.log)"
 fi
 
 echo "== result: $pass passed, $fail failed =="

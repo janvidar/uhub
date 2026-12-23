@@ -119,10 +119,12 @@ Two settings decide how much a board can cost you.
 bbs_max_posts_per_board (default 5000) is the number of entries retained. Past
 it the oldest are dropped, and the board's declared replay horizon moves
 forward with them, so the hub never promises a replay it cannot deliver. This
-is also what bounds the burst a client can ask for: a client subscribing from
-the beginning of a board receives every retained entry at once. At roughly 250
-bytes an entry, the default is a little over a megabyte -- the same order as
-the user list a busy hub already sends at login.
+is also what bounds the backlog a client can ask for: a client subscribing from
+the beginning of a board receives every retained entry. At roughly 250 bytes an
+entry, the default is a little over a megabyte of traffic. It costs little
+memory, however slow the client: the hub sends the backlog a part at a time, as
+fast as the client reads it, keeping at most about half of max_send_buffer_soft
+queued. Posts made meanwhile follow once the client has caught up.
 
 replay_days, per board, is the other bound: how far back the hub will replay at
 all. A client asking for something older is served from the horizon rather than
