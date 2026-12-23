@@ -137,6 +137,9 @@ FUSE_PID=$!
 wait_for test -f "$MNT/hub/name" || { echo "the mount did not come up:"; cat "$DIR/fuse.log"; exit 1; }
 ok "the mount is up"
 
+# The mount is there before the login is.
+wait_for grep -q online "$MNT/hub/state"
+
 # It has to be dialable, or a passive peer could never hand it anything.
 support=$(cat "$MNT/me/support")
 case "$support" in

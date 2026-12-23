@@ -1398,9 +1398,33 @@ static int fs_readlink(const char* path, char* buf, size_t size)
  * bytes each and whose directories are held in memory. Correctness is worth
  * more than that here.
  */
+/* Being delivered is all it is for, see fs_init(). */
+static void on_interrupt(int sig)
+{
+	(void) sig;
+}
+
 static void* fs_init(struct fuse_conn_info* conn, struct fuse_config* cfg)
 {
+	struct sigaction sa;
+
 	(void) conn;
+
+	/*
+	 * Without this libfuse >= 3.17 tells the kernel to send no interrupts, and
+	 * ^C on a download is ignored until it times out. It also has the thread of
+	 * the interrupted request sent a SIGUSR1, for which versions before that
+	 * install no handler when it is asked for here.
+	 */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_interrupt;
+	sa.sa_flags = SA_RESTART;
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGUSR1, &sa, NULL) == 0)
+	{
+		cfg->intr = 1;
+		cfg->intr_signal = SIGUSR1;
+	}
 
 	cfg->attr_timeout = 0;
 	cfg->entry_timeout = 0;

@@ -71,6 +71,7 @@ server_bind_addr = 127.0.0.1
 tls_enable = 0
 hub_name = E2E hub
 hub_description = mounted by a test
+flood_ctl_chat = 0
 EOF
 
 "$UHUB" -c "$DIR/uhub.conf" >"$DIR/hub.log" 2>&1 &
@@ -92,6 +93,9 @@ if ! wait_for test -f "$MNT/hub/name"; then
 	echo "the mount did not come up:"; cat "$DIR/fuse.log"; exit 1
 fi
 ok "the hub mounts"
+
+# The mount is there before the login is.
+wait_for grep -q online "$MNT/hub/state"
 
 # --- what the hub says about itself ---
 is "hub/name"        "E2E hub"            "$(cat "$MNT/hub/name")"

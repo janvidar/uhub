@@ -352,6 +352,8 @@ Fixes:
   a multi-worker supervisor stops rather than respawn a worker that failed so.
 - mod_logging leaked its configuration when the plugin line failed to parse
   or named file= twice.
+- uhub-fuse: with libfuse 3.17 or newer, ^C on a download did nothing until it
+  timed out.
 - mod_chat_is_privileged was built but never installed (#123).
 - Chat text, a status text or a SID in a quit that starts with the name of a
   flag ("RT", "TO", "DI") is no longer read, or removed, as that flag (#144).
