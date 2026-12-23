@@ -31,9 +31,7 @@
 
 #include "plugin_api/handle.h"
 
-#ifdef HAVE_DLOPEN
-#include <sys/stat.h> /* stat(), S_ISREG, S_IWGRP/S_IWOTH for the plugin perm check */
-#endif
+#include <sys/stat.h>
 
 struct plugin_callback_data;
 
