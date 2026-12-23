@@ -76,7 +76,7 @@ static int parse_cred(struct plugin_handle *plugin, struct cfg_settings *setting
 static struct chat_data *parse_config(struct plugin_handle *plugin, const char *line)
 {
 	struct chat_data *data = (struct chat_data *)hub_malloc_zero(sizeof(struct chat_data));
-	struct cfg_tokens *tokens = cfg_tokenize(line);
+	struct cfg_tokens *tokens = cfg_tokenize_params(line);
 	char *token = cfg_token_get_first(tokens);
 
 	if (!data)

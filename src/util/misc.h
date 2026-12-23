@@ -20,6 +20,8 @@
 #ifndef HAVE_UHUB_MISC_H
 #define HAVE_UHUB_MISC_H
 
+#include <sys/types.h> /* mode_t */
+
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
@@ -88,6 +90,19 @@ extern int uhub_atoi(const char* value);
  * @return 0 on success, -1 on a malformed or negative/overflowing value.
  */
 extern int parse_duration_seconds(const char* str, int* seconds_out);
+
+/**
+ * Create an empty file with the given mode, whatever the umask would have
+ * allowed on top of it, for a library to open that offers no say in the mode.
+ * SQLite takes an empty file for a new database, and gives the journals next to
+ * it the same mode. A file that exists already is left as it is, as is a name
+ * that is not a plain path (":memory:", "", or a "file:" URI). A failure is
+ * left for the open that follows to report. Does nothing on Windows.
+ */
+extern void file_create_private(const char* path, mode_t mode);
+
+/** @return 1 if any local user may read the file. Always 0 on Windows. */
+extern int file_is_world_readable(const char* path);
 
 #ifndef HAVE_STRNDUP
 extern char* strndup(const char* string, size_t n);

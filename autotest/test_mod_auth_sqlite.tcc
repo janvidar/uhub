@@ -462,3 +462,54 @@ EXO_TEST(mas_record_without_credential_refused, {
 		return mx_stop(0);
 	return mx_stop(mx_lookup("Boss", &info) == st_deny);
 });
+
+/* A database that cannot be read is not one without accounts: nobody can tell
+   whether the nick is registered, so it is refused. */
+EXO_TEST(mas_damaged_database_refused, {
+	struct auth_info info;
+	FILE* f = fopen(MX_DB, "w");
+	int i;
+	int ok;
+	if (!f)
+		return 0;
+	for (i = 0; i < 200; i++)
+		fprintf(f, "this is not a database\n");
+	fclose(f);
+	memset(&mx_plugin, 0, sizeof(mx_plugin));
+	ok = plugin_register(&mx_plugin, "file=" MX_DB) != 0 || mx_lookup("Boss", &info) == st_deny;
+	return mx_stop(ok);
+});
+
+/* #139: a ban lookup that fails refuses the login, as a short ban, rather than
+   reading as "not banned". */
+static int mx_ban_refused(void)
+{
+	struct mas_user u = mas_puser(MAS_CID, "Eviluser");
+	time_t exp = 0;
+	char reason[MAX_BAN_REASON] = "";
+	return mx_plugin.funcs.auth_is_banned(&mx_plugin, mas_as_puser(&u), &exp, reason) == st_deny
+		&& exp > time(NULL) && reason[0] != '\0';
+}
+
+EXO_TEST(mas_ban_lookup_failure_refused, {
+	if (!mx_start(1, NULL) || !mx_exec("DROP TABLE bans; CREATE TABLE bans (x INTEGER);"))
+		return mx_stop(0);
+	return mx_stop(mx_ban_refused());
+});
+
+/* Another process holds the database locked, past the busy timeout. */
+EXO_TEST(mas_ban_lookup_locked_refused, {
+	struct mas_user u = mas_puser(MAS_CID, "innocent");
+	time_t exp = 0;
+	sqlite3* other = 0;
+	int ok;
+	if (!mx_start(1, NULL))
+		return mx_stop(0);
+	ok = sqlite3_open(MX_DB, &other) == SQLITE_OK
+		&& sqlite3_exec(other, "BEGIN EXCLUSIVE;", 0, 0, 0) == SQLITE_OK
+		&& mx_ban_refused()
+		&& sqlite3_exec(other, "ROLLBACK;", 0, 0, 0) == SQLITE_OK
+		&& mx_plugin.funcs.auth_is_banned(&mx_plugin, mas_as_puser(&u), &exp, NULL) == st_default;
+	sqlite3_close(other);
+	return mx_stop(ok);
+});

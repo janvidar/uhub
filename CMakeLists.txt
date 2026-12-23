@@ -283,6 +283,7 @@ exotic_add_tests(autotest-bin
 # Others come in through shims that rename the same entry points.
 target_sources(autotest-bin PRIVATE
 	${uhub_SOURCES}
+	${AUTOTEST_DIR}/mod_auth_simple_shim.c
 	${AUTOTEST_DIR}/mod_no_guest_downloads_shim.c
 	${UHUB_SOURCE_DIR}/plugins/mod_auth_sqlite.c)
 target_include_directories(autotest-bin PRIVATE ${AUTOTEST_DIR})

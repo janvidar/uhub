@@ -1,8 +1,12 @@
+#include <sys/socket.h>
+#include <unistd.h>
+#include "system.h"
 #include "util/memory.h"
 #include "adc/message.h"
 #include "adc/sid.h"
 #include "network/ipcalc.h"
 #include "network/network.h"
+#include "network/connection.h"
 #include "core/auth.h"
 #include "core/config.h"
 #include "core/hbri.h"
@@ -612,10 +616,20 @@ EXO_TEST(inf_auth_proxy_account_challenged, {
 	CHECK_INF("BINF " USER_SID " NI" USER_NICK " ID" USER_CID " PD" USER_PID "\n", 1);
 });
 
-/* No master reachable: the query was never sent, and the user is a guest. */
-EXO_TEST(inf_auth_proxy_no_master_is_guest, {
+/* No master reachable: the query was never sent, and the nick may be a
+   registered one, so nobody gets in with it. */
+EXO_TEST(inf_auth_proxy_no_master_refused, {
 	inf_auth_fresh();
 	inf_hub->config->auth_proxy = 1;
+	CHECK_INF("BINF " USER_SID " NI" USER_NICK " ID" USER_CID " PD" USER_PID "\n", status_msg_auth_unavailable);
+});
+
+/* A nick the master does not know is a guest. */
+EXO_TEST(inf_auth_proxy_guest, {
+	inf_auth_fresh();
+	inf_hub->config->auth_proxy = 1;
+	inf_user->auth_proxy_resolved = 1;
+	inf_user->auth_proxy_cred = auth_cred_guest;
 	CHECK_INF("BINF " USER_SID " NI" USER_NICK " ID" USER_CID " PD" USER_PID "\n", 0);
 });
 
@@ -688,6 +702,27 @@ EXO_TEST(inf_duplicate_su_dropped, {
 	ok = !strcmp(msg->cache, "BINF AAAB SUTCP4\n");
 	adc_msg_free(msg);
 	user_clear_feature_cast_support(inf_user);
+	return ok;
+});
+
+/* The password challenge differs per connection, even when SID, address and
+   time are all the same as for an earlier one. */
+EXO_TEST(inf_challenge_differs_per_connection, {
+	char first[64];
+	int sv[2];
+	int ok;
+	inf_auth_fresh();
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return 0;
+	inf_user->connection = net_con_create();
+	net_con_initialize(inf_user->connection, sv[0], NULL, NULL, 0);
+	inf_user->connection_id = 1;
+	snprintf(first, sizeof(first), "%s", acl_password_generate_challenge(inf_hub, inf_user));
+	inf_user->connection_id = 2;
+	ok = strcmp(first, acl_password_generate_challenge(inf_hub, inf_user)) != 0;
+	net_con_close(inf_user->connection);
+	inf_user->connection = NULL;
+	close(sv[1]);
 	return ok;
 });
 EXO_TEST(inf_destroy_setup,

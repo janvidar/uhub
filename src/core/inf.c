@@ -906,8 +906,11 @@ static int set_credentials(struct hub_info* hub, struct hub_user* user, struct a
 		   credential means the account is registered and must prove a password
 		   (verified via the master in hub_handle_password); "none" means the
 		   master refused the nick. With no master reachable the query was never
-		   sent, and the user logs in as a guest. */
-		user->credentials = user->auth_proxy_resolved ? user->auth_proxy_cred : auth_cred_guest;
+		   sent, and nobody can say whether the nick is registered: refuse, or
+		   a guest could use it without its password. */
+		if (!user->auth_proxy_resolved)
+			return status_msg_auth_unavailable;
+		user->credentials = user->auth_proxy_cred;
 		if (user->credentials == auth_cred_none)
 			return status_msg_hub_registered_users_only;
 		ret = (user->credentials > auth_cred_guest) ? 1 : 0;
@@ -1161,6 +1164,32 @@ void hub_auth_proxy_resolve(struct hub_info* hub, struct hub_user* user, enum au
 }
 
 /*
+ * Whether a logged-in user may take this nick: it has to pass what a login under
+ * it would, short of asking for a password. A registered nick needs one, so it is
+ * out of reach unless it is the user's own in another spelling.
+ */
+static int nick_change_ok(struct hub_info* hub, const struct hub_user* user, const char* nick)
+{
+	/* A copy, since the user is indexed by the nick it has. */
+	struct hub_user as = *user;
+	struct auth_info info;
+
+	memcpy(as.id.nick, nick, strlen(nick) + 1);
+	if (check_acl(hub, &as, NULL) < 0)
+		return 0;
+
+	if (strcasecmp(user->id.nick, nick) == 0)
+		return 1;
+
+	/* Only the master knows which nicks are registered. */
+	if (hub->config->auth_proxy)
+		return 0;
+
+	memset(&info, 0, sizeof(info));
+	return plugin_auth_get_user(hub, nick, &info) == st_default;
+}
+
+/*
  * If user is in the connecting state, we need to do fairly
  * strict checking of all arguments.
  * This means we disconnect users when they provide invalid data
@@ -1209,7 +1238,7 @@ int hub_handle_info(struct hub_info* hub, struct hub_user* user, const struct ad
 		 * master whether this nick is registered before deciding to challenge.
 		 * Pause the login (holding the BINF) until the master replies (LACR),
 		 * at which point hub_auth_proxy_resolve() resumes it. If there is no
-		 * master link, fall through and log in locally (as a guest).
+		 * master link, fall through: the login checks refuse the login.
 		 */
 		if (hub->config->auth_proxy && !user->auth_proxy_resolved)
 		{
@@ -1273,6 +1302,7 @@ int hub_handle_info(struct hub_info* hub, struct hub_user* user, const struct ad
 				&& nick_length_ok(new_nick) == nick_ok
 				&& nick_bad_characters(new_nick) == nick_ok
 				&& nick_is_utf8(new_nick) == nick_ok
+				&& nick_change_ok(hub, user, new_nick)
 				&& plugin_change_nick(hub, user, new_nick) == st_allow
 				&& uman_change_nick(hub->users, user, new_nick) == 0)
 			{

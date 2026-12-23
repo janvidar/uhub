@@ -18,12 +18,48 @@
  */
 
 #include "uhub_limits.h"
+#include <sys/stat.h>
+#include <fcntl.h>
 #include "util/list.h"
 #include "util/log.h"
 #include "util/memory.h"
 #include "util/misc.h"
 
 static const char* BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+void file_create_private(const char* path, mode_t mode)
+{
+#ifdef WIN32
+	(void) path;
+	(void) mode;
+#else
+	struct stat st;
+	int fd;
+
+	if (!path || !*path || *path == ':' || strncmp(path, "file:", 5) == 0)
+		return;
+
+	/* An existing file must not even be opened: closing it again would drop
+	   the locks SQLite holds on it elsewhere in this process. */
+	if (stat(path, &st) == 0 || errno != ENOENT)
+		return;
+
+	fd = open(path, O_WRONLY | O_CREAT, mode);
+	if (fd != -1)
+		close(fd);
+#endif
+}
+
+int file_is_world_readable(const char* path)
+{
+#ifdef WIN32
+	(void) path;
+	return 0;
+#else
+	struct stat st;
+	return path && stat(path, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & S_IROTH);
+#endif
+}
 
 int is_space(char c)
 {
@@ -257,14 +293,69 @@ static int file_read_line_handler(char* line, int count, void* ptr)
 	return 0;
 }
 
+/* Far above any real configuration, ban or account file; it only stops a path
+   that never ends (/dev/zero) from eating all memory. */
+#define FILE_READ_LINES_MAX (64 * 1024 * 1024)
+
+/* Read all of an open file into a NUL terminated buffer, or return NULL. */
+static char* file_read_all(int fd, const char* file, size_t* length)
+{
+	size_t capacity = MAX_RECV_BUF;
+	size_t used = 0;
+	char* buf = (char*) hub_malloc(capacity);
+
+	if (!buf)
+		return NULL;
+
+	for (;;)
+	{
+		ssize_t ret = read(fd, buf + used, capacity - used - 1);
+		if (ret < 0)
+		{
+			if (errno == EINTR)
+				continue;
+			LOG_ERROR("Unable to read from file %s: %s", file, strerror(errno));
+			hub_free(buf);
+			return NULL;
+		}
+
+		if (ret == 0)
+			break;
+
+		used += (size_t) ret;
+		if (used > FILE_READ_LINES_MAX)
+		{
+			LOG_ERROR("Unable to read file %s: it is larger than %d bytes", file, FILE_READ_LINES_MAX);
+			hub_free(buf);
+			return NULL;
+		}
+
+		if (capacity - used < 2)
+		{
+			char* grown = (char*) hub_realloc(buf, capacity * 2);
+			if (!grown)
+			{
+				LOG_ERROR("Unable to read file %s: out of memory", file);
+				hub_free(buf);
+				return NULL;
+			}
+			capacity *= 2;
+			buf = grown;
+		}
+	}
+
+	buf[used] = 0;
+	*length = used;
+	return buf;
+}
+
 int file_read_lines(const char* file, void* data, file_line_handler_t handler)
 {
 	int fd;
-	ssize_t ret;
-	char buf[MAX_RECV_BUF];
+	int ret;
+	char* buf;
+	size_t length = 0;
 	struct file_read_line_data split_data;
-
-	memset(buf, 0, MAX_RECV_BUF);
 
 	LOG_TRACE("Opening file %s for line reading.", file);
 
@@ -275,27 +366,35 @@ int file_read_lines(const char* file, void* data, file_line_handler_t handler)
 		return -2;
 	}
 
-	ret = read(fd, buf, MAX_RECV_BUF-1);
+	buf = file_read_all(fd, file, &length);
 	close(fd);
 
-	if (ret < 0)
-	{
-		LOG_ERROR("Unable to read from file %s: %s", file, strerror(errno));
+	if (!buf)
 		return -1;
-	}
-	else  if (ret == 0)
+
+	if (length == 0)
 	{
 		LOG_WARN("File is empty.");
+		hub_free(buf);
 		return 0;
 	}
 
-	buf[ret] = 0;
+	/* The lines are split as a string, which would end at a NUL and leave the
+	   rest of the file -- bans, accounts -- out without a word. */
+	if (memchr(buf, 0, length))
+	{
+		LOG_ERROR("Unable to read file %s: it contains a NUL byte, so it is not a text file", file);
+		hub_free(buf);
+		return -1;
+	}
 
 	/* Parse configuration */
 	split_data.handler = handler;
 	split_data.data = data;
 
-	return string_split(buf, "\n", &split_data, file_read_line_handler);
+	ret = string_split(buf, "\n", &split_data, file_read_line_handler);
+	hub_free(buf);
+	return ret;
 }
 
 

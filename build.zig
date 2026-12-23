@@ -96,6 +96,7 @@ const tcc_sources = [_][]const u8{
     "test_message.tcc",
     "test_metrics.tcc",
     "test_misc.tcc",
+    "test_mod_auth_simple.tcc",
     "test_mod_auth_sqlite.tcc",
     "test_mod_no_guest_downloads.tcc",
     "test_netbackend.tcc",
@@ -428,6 +429,7 @@ pub fn build(b: *std.Build) void {
         // directly via plugin_register(); it pulls in SQLite, hence addSqlite.
         ctx.addSources(autotest_mod, &.{"src/plugins/mod_auth_sqlite.c"});
         // Others come in through shims that rename the same entry points.
+        ctx.addSources(autotest_mod, &.{"autotest/mod_auth_simple_shim.c"});
         ctx.addSources(autotest_mod, &.{"autotest/mod_no_guest_downloads_shim.c"});
         ctx.addSqlite(autotest_mod);
         ctx.addAutotest(autotest_mod);

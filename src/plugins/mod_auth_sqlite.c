@@ -19,6 +19,7 @@
 
 #include "plugin_api/handle.h"
 #include "util/config_token.h"
+#include "util/log.h"
 #include "util/memory.h"
 #include "util/misc.h"
 #include <sqlite3.h>
@@ -27,6 +28,9 @@ static void set_error_message(struct plugin_handle *plugin, const char *msg) {
     plugin->error_msg = msg;
 }
 
+#define SQL_BUSY_TIMEOUT_MS   1000
+#define SQL_BAN_RETRY_SECONDS 60
+
 struct sql_data {
     int exclusive;
     sqlite3 *db;
@@ -34,7 +38,7 @@ struct sql_data {
 
 static struct sql_data *parse_config(const char *line, struct plugin_handle *plugin) {
     struct sql_data *data = (struct sql_data *)hub_malloc_zero(sizeof(struct sql_data));
-    struct cfg_tokens *tokens = cfg_tokenize(line);
+    struct cfg_tokens *tokens = cfg_tokenize_params(line);
     char *token = cfg_token_get_first(tokens);
 
     if (!data)
@@ -52,13 +56,24 @@ static struct sql_data *parse_config(const char *line, struct plugin_handle *plu
 
         if (strcmp(cfg_settings_get_key(setting), "file") == 0) {
             if (!data->db) {
+                /* It holds passwords in clear text, as ADC requires. */
+                file_create_private(cfg_settings_get_value(setting), 0600);
+                if (file_is_world_readable(cfg_settings_get_value(setting)))
+                    LOG_WARN("%s holds passwords and can be read by every user on this machine. "
+                             "Run \"chmod o= %s\".",
+                             cfg_settings_get_value(setting), cfg_settings_get_value(setting));
                 if (sqlite3_open(cfg_settings_get_value(setting), &data->db)) {
+                    sqlite3_close(data->db);
                     cfg_tokens_free(tokens);
                     cfg_settings_free(setting);
                     hub_free(data);
                     set_error_message(plugin, "Unable to open database file");
                     return 0;
                 }
+                /* Another process writing (uhub-passwd, a backup) holds the
+                   lock briefly; wait for it rather than fail the lookup. Kept
+                   short: the hub is single-threaded and waits with it. */
+                sqlite3_busy_timeout(data->db, SQL_BUSY_TIMEOUT_MS);
             }
         } else if (strcmp(cfg_settings_get_key(setting), "exclusive") == 0) {
             if (!string_to_boolean(cfg_settings_get_value(setting), &data->exclusive))
@@ -132,18 +147,21 @@ static struct sql_data *parse_config(const char *line, struct plugin_handle *plu
     return data;
 }
 
-/* Whether the users table exists. A fresh install has none until uhub-passwd
-   creates it (it may do so while the hub runs), and that is "no accounts",
-   not a failed lookup. */
+/* Whether the users table exists: 1, 0, or -1 if that cannot be told. A fresh
+   install has none until uhub-passwd creates it (it may do so while the hub
+   runs), and that is "no accounts", not a failed lookup -- which a locked or
+   damaged database is. */
 static int have_users_table(sqlite3* db) {
     sqlite3_stmt* stmt = 0;
-    int have = 0;
+    int rc;
     if (sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users';",
-            -1, &stmt, NULL) == SQLITE_OK) {
-        have = (sqlite3_step(stmt) == SQLITE_ROW);
-        sqlite3_finalize(stmt);
-    }
-    return have;
+            -1, &stmt, NULL) != SQLITE_OK)
+        return -1;
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc == SQLITE_ROW)
+        return 1;
+    return rc == SQLITE_DONE ? 0 : -1;
 }
 
 static plugin_st get_user(struct plugin_handle *plugin, const char *nickname, struct auth_info *data) {
@@ -164,7 +182,7 @@ static plugin_st get_user(struct plugin_handle *plugin, const char *nickname, st
        password, whenever the database is locked or broken. */
     rc = sqlite3_prepare_v2(sql->db, "SELECT nickname, password, credentials FROM users WHERE nickname=? COLLATE NOCASE;", -1, &stmt, NULL);
     if (rc != SQLITE_OK) {
-        if (!have_users_table(sql->db))
+        if (have_users_table(sql->db) == 0)
             return sql->exclusive ? st_deny : st_default;
         fprintf(stderr, "mod_auth_sqlite: account lookup failed: %s\n", sqlite3_errmsg(sql->db));
         return st_deny;
@@ -355,6 +373,18 @@ static plugin_st ban_del(struct plugin_handle *plugin, const struct ban_info *ba
     return sqlite3_changes(sql->db) > 0 ? st_allow : st_default;
 }
 
+/* is_banned() could not tell: answer as a short temporary ban. */
+static plugin_st ban_check_failed(struct sql_data *sql, sqlite3_int64 now, time_t *expiry, char *reason) {
+    fprintf(stderr, "mod_auth_sqlite: ban lookup failed, refusing the login: %s\n", sqlite3_errmsg(sql->db));
+    if (expiry)
+        *expiry = (time_t) (now + SQL_BAN_RETRY_SECONDS);
+    if (reason) {
+        strncpy(reason, "Ban check unavailable, try again shortly", MAX_BAN_REASON - 1);
+        reason[MAX_BAN_REASON - 1] = '\0';
+    }
+    return st_deny;
+}
+
 /* Login-time query: is this user's CID or nick in the bans table and not yet
    expired? Timed bans (expiry != 0) lift themselves once expiry passes. On a hit
    *expiry is set to the matching record's expiry (0 = permanent). When several
@@ -374,18 +404,28 @@ static plugin_st is_banned(struct plugin_handle *plugin, struct plugin_user *use
         sqlite3_finalize(stmt);
     }
 
+    /* A lookup that fails is not "not banned": the bans live only here, so a
+       locked or broken database would otherwise let every banned user in
+       (#139). Refuse for a minute instead, as a temporary ban the client
+       retries after. */
     rc = sqlite3_prepare_v2(sql->db,
         "SELECT expiry, reason FROM bans WHERE ((nickname <> '' AND nickname = ? COLLATE NOCASE) "
         "OR (cid <> '' AND cid = ?)) AND (expiry = 0 OR expiry > ?) "
         "ORDER BY (expiry = 0) DESC, expiry DESC LIMIT 1;", -1, &stmt, NULL);
     if (rc != SQLITE_OK)
-        return st_default;
+        return ban_check_failed(sql, now, expiry, reason);
 
     sqlite3_bind_text(stmt, 1, plugin->hub.get_user_nick(plugin, user), -1, SQLITE_STATIC);
     sqlite3_bind_text(stmt, 2, plugin->hub.get_user_cid(plugin, user), -1, SQLITE_STATIC);
     sqlite3_bind_int64(stmt, 3, now);
 
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+        sqlite3_finalize(stmt);
+        return ban_check_failed(sql, now, expiry, reason);
+    }
+
+    if (rc == SQLITE_ROW) {
         banned = 1;
         if (expiry)
             *expiry = (time_t) sqlite3_column_int64(stmt, 0);

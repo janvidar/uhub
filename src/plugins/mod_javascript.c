@@ -1094,7 +1094,7 @@ static void add_src(struct linked_list* srcs, enum src_kind kind, const char* va
  */
 static int parse_and_load(struct js_plugin* jp, const char* line)
 {
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	struct linked_list* global_kv = list_create();
 	struct linked_list* srcs = list_create();
 	char* token;

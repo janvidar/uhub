@@ -31,7 +31,7 @@ struct cfg_tokens
     struct linked_list* list;
 };
 
-struct cfg_tokens* cfg_tokenize(const char* line)
+static struct cfg_tokens* tokenize(const char* line, int comments)
 {
 	struct cfg_tokens* tokens = (struct cfg_tokens*) hub_malloc_zero(sizeof(struct cfg_tokens));
 	char* buffer = (char*) hub_malloc_zero(strlen(line) + 1);
@@ -63,7 +63,7 @@ struct cfg_tokens* cfg_tokenize(const char* line)
 					ADD_CHAR('#');
 					backslash = 0;
 				}
-				else if (quote)
+				else if (quote || !comments)
 				{
 					ADD_CHAR('#');
 				}
@@ -122,6 +122,16 @@ struct cfg_tokens* cfg_tokenize(const char* line)
 	return tokens;
 }
 
+struct cfg_tokens* cfg_tokenize(const char* line)
+{
+	return tokenize(line, 1);
+}
+
+struct cfg_tokens* cfg_tokenize_params(const char* params)
+{
+	return tokenize(params, 0);
+}
+
 void cfg_tokens_free(struct cfg_tokens* tokens)
 {
 	if (tokens)
@@ -178,7 +188,7 @@ struct cfg_settings* cfg_settings_split(const char* line)
 		|| !*line
 		|| ((pos = (char*) strchr(line, '=')) == NULL)
 		|| ((s = hub_malloc_zero(sizeof(struct cfg_settings))) == NULL)
-		|| ((tok = cfg_tokenize(line)) == NULL)
+		|| ((tok = cfg_tokenize_params(line)) == NULL)
 		|| (cfg_token_count(tok) < 1)
 		|| (cfg_token_count(tok) > 3)
 		|| (cfg_token_count(tok) == 3 && strcmp(cfg_token_get(tok, 1), "="))

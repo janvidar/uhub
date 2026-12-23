@@ -1637,6 +1637,9 @@ void hub_send_status(struct hub_info* hub, struct hub_user* user, enum status_me
 		return;
 	}
 
+/* Not an option in 0.8.x, whose configuration is not to change. */
+#define MSG_AUTH_UNAVAILABLE "Logins are unavailable right now, try again shortly"
+
 /* Stringize, with one level of macro expansion, so RECONNECT_TIME_TEMP_BAN
  * (e.g. 600) yields the string "600" for the "TL" flag below. */
 #define HUB_STR_(x) #x
@@ -1667,6 +1670,13 @@ void hub_send_status(struct hub_info* hub, struct hub_user* user, enum status_me
 		STATUS(ADC_STATUS_INVALID_PASSWORD, msg_auth_invalid_password, 0, 0, 0);
 		STATUS(ADC_STATUS_LOGIN_GENERIC, msg_auth_user_not_found, 0, 0, 0);
 		STATUS(ADC_STATUS_DISCONNECT_GENERIC, msg_error_no_memory, 0, 0, 0);
+		case status_msg_auth_unavailable:
+			set_status_code(level, ADC_STATUS_LOGIN_GENERIC, code);
+			text = MSG_AUTH_UNAVAILABLE;
+			flag = 0;
+			reconnect_time = RECONNECT_TIME_AUTH_UNAVAILABLE;
+			redirect = 0;
+			break;
 		STATUS(ADC_STATUS_INF_FIELD_BAD, msg_user_share_size_low,   "FB" ADC_INF_FLAG_SHARED_SIZE, 0, 1);
 		STATUS(ADC_STATUS_INF_FIELD_BAD, msg_user_share_size_high,  "FB" ADC_INF_FLAG_SHARED_SIZE, 0, 1);
 		STATUS(ADC_STATUS_INF_FIELD_BAD, msg_user_slots_low,        "FB" ADC_INF_FLAG_UPLOAD_SLOTS, 0, 1);
@@ -1795,6 +1805,7 @@ const char* hub_get_status_message(struct hub_info* hub, enum status_message msg
 		STATUS(msg_auth_invalid_password);
 		STATUS(msg_auth_user_not_found);
 		STATUS(msg_error_no_memory);
+		case status_msg_auth_unavailable: return MSG_AUTH_UNAVAILABLE;
 		STATUS(msg_user_share_size_low);
 		STATUS(msg_user_share_size_high);
 		STATUS(msg_user_slots_low);
@@ -1838,6 +1849,7 @@ const char* hub_get_status_message_log(struct hub_info* hub, enum status_message
 		STATUS(msg_auth_invalid_password);
 		STATUS(msg_auth_user_not_found);
 		STATUS(msg_error_no_memory);
+		case status_msg_auth_unavailable: return MSG_AUTH_UNAVAILABLE;
 		STATUS(msg_user_share_size_low);
 		STATUS(msg_user_share_size_high);
 		STATUS(msg_user_slots_low);

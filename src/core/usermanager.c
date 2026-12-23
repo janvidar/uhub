@@ -52,6 +52,13 @@ static int uman_map_compare(const void* a, const void* b)
 }
 
 
+/* Nicks that differ only in case are one nick, as they are to the auth plugins and
+   the ban lists: "boss" must not appear next to "Boss". */
+static int uman_nick_compare(const void* a, const void* b)
+{
+	return strcasecmp((const char*) a, (const char*) b);
+}
+
 struct hub_user_manager* uman_init(int node_id, int node_count)
 {
 	struct hub_user_manager* users = (struct hub_user_manager*) hub_malloc_zero(sizeof(struct hub_user_manager));
@@ -59,7 +66,7 @@ struct hub_user_manager* uman_init(int node_id, int node_count)
 		return NULL;
 
 	users->list = list_create();
-	users->nickmap = rb_tree_create(uman_map_compare, NULL, NULL);
+	users->nickmap = rb_tree_create(uman_nick_compare, NULL, NULL);
 	users->cidmap = rb_tree_create(uman_map_compare, NULL, NULL);
 
 	if (node_id < 0)
@@ -243,9 +250,7 @@ int uman_change_nick(struct hub_user_manager* users, struct hub_user* user, cons
 		return -1;
 
 	existing = uman_get_user_by_nick(users, new_nick);
-	if (existing == user)
-		return 0;    /* nick unchanged */
-	if (existing)
+	if (existing && existing != user)
 		return -1;   /* taken by someone else */
 
 	/* Re-index: the map key is user->id.nick, so remove under the old key, swap

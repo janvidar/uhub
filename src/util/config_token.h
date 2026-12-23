@@ -25,6 +25,12 @@
 struct cfg_tokens;
 
 struct cfg_tokens* cfg_tokenize(const char* line);
+
+/**
+ * As cfg_tokenize(), for text that has been through it once already, such as the
+ * parameters given to a plugin: comments are gone by then, so a '#' is just a '#'.
+ */
+struct cfg_tokens* cfg_tokenize_params(const char* params);
 void cfg_tokens_free(struct cfg_tokens*);
 
 int cfg_token_add(struct cfg_tokens*, char* new_token);
@@ -37,6 +43,7 @@ char* cfg_token_get_next(struct cfg_tokens*);
 
 
 struct cfg_settings;
+/* Split one "key=value" token. */
 struct cfg_settings* cfg_settings_split(const char* line);
 const char* cfg_settings_get_key(struct cfg_settings*);
 const char* cfg_settings_get_value(struct cfg_settings*);

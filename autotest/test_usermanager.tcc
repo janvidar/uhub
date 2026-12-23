@@ -237,6 +237,16 @@ EXO_TEST(um_change_nick_collision, {
 	    && strcmp(cn_b.id.nick, "Bob") == 0;
 });
 
+/* Two nicks that differ only in case are one nick, as they are to the account
+   database: "alice2" must not appear next to Alice2. */
+EXO_TEST(um_nick_case_insensitive, {
+	return uman_get_user_by_nick(cn_uman, "aLICE2") == &cn_a
+	    && uman_change_nick(cn_uman, &cn_b, "ALICE2") == -1
+	    && uman_change_nick(cn_uman, &cn_a, "ALICE2") == 0
+	    && strcmp(cn_a.id.nick, "ALICE2") == 0
+	    && uman_get_user_by_nick(cn_uman, "alice2") == &cn_a;
+});
+
 EXO_TEST(um_change_nick_teardown, {
 	uman_remove(cn_uman, &cn_a);
 	uman_remove(cn_uman, &cn_b);
