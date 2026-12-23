@@ -82,6 +82,14 @@ extern void route_flush_dirty(struct hub_info* hub);
 extern void route_clear_dirty(struct hub_info* hub, struct hub_user* user);
 
 /**
+ * Whether the hub relays this command between users when it has no rule of its
+ * own for it. Extensions unknown to the hub are, but not commands only a hub may
+ * send or be sent: a client could take them as coming from the hub. A status may
+ * be sent to one user (it is how a CTM is refused), not broadcast.
+ */
+extern int route_user_may_send(const struct adc_message* msg);
+
+/**
  * Transmit message directly to one user.
  */
 extern int route_to_user(struct hub_info* hub, struct hub_user*, struct adc_message* command);

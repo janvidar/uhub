@@ -22,6 +22,7 @@
 #include "core/hbri.h"
 #include "core/hub.h"
 #include "core/hubevent.h"
+#include "core/ioqueue.h"
 #include "core/link.h"
 #include "core/netevent.h"
 #include "core/plugininvoke.h"
@@ -52,6 +53,10 @@ void on_login_success(struct hub_info* hub, struct hub_user* u)
 		hub_disconnect_user(hub, u, quit_send_queue);
 		return;
 	}
+
+	/* The socket rarely takes a large list in one go. Do not hold the rest
+	   against the user either, or a big enough hub could not be joined. */
+	u->login_backlog = ioq_send_get_bytes(u->send_queue);
 
 	/* Mark as being in the normal state, and add user to the user list */
 	user_set_state(u, state_normal);

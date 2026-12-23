@@ -17,11 +17,13 @@
  *
  */
 
+#include "uhub_limits.h"
 #include "util/log.h"
 #include "util/memory.h"
 #include "adc/message.h"
 #include "adc/adcconst.h"
 #include "network/connection.h"
+#include "core/config.h"
 #include "core/hub.h"
 #include "core/ioqueue.h"
 #include "core/ipcount.h"
@@ -133,6 +135,14 @@ void user_set_info(struct hub_user* user, struct adc_message* cmd)
 	{
 		user->info = 0;
 	}
+}
+
+int user_info_update_fits(const struct hub_info* hub, const struct hub_user* user, const struct adc_message* cmd)
+{
+	size_t limit = MAX((size_t) MAX_INF_SIZE, 2 * (size_t) hub->config->max_recv_buffer);
+
+	/* The sum is what the result can be at most; a real INF is nowhere near. */
+	return !user->info || user->info->length + cmd->length <= limit;
 }
 
 void user_update_info(struct hub_user* u, struct adc_message* cmd)
@@ -314,10 +324,12 @@ int user_set_feature_cast_support(struct hub_user* u, char feature[4])
 		u->feature_cast = list_create();
 	}
 
-	if (!u->feature_cast)
-	{
-		return 0; /* OOM! */
-	}
+	/* Every feature cast is matched against this list, so it holds each
+	   feature once, and no more of them than any real client has. */
+	if (user_have_feature_cast_support(u, feature))
+		return 1;
+	if (list_size(u->feature_cast) >= USER_FEATURE_CAST_MAX)
+		return 0;
 
 	list_append(u->feature_cast, hub_strndup(feature, 4));
 	return 1;

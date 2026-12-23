@@ -280,8 +280,10 @@ exotic_add_tests(autotest-bin
 # mod_auth_sqlite.c is compiled into the test binary (not just built as a
 # loadable module) so test_mod_auth_sqlite.tcc can drive its auth functions
 # directly via plugin_register(); it pulls in SQLite, hence the extra link.
+# Others come in through shims that rename the same entry points.
 target_sources(autotest-bin PRIVATE
 	${uhub_SOURCES}
+	${AUTOTEST_DIR}/mod_no_guest_downloads_shim.c
 	${UHUB_SOURCE_DIR}/plugins/mod_auth_sqlite.c)
 target_include_directories(autotest-bin PRIVATE ${AUTOTEST_DIR})
 # Absolute path to the autotest/ dir so tests can locate checked-in fixtures

@@ -362,6 +362,7 @@ struct adc_message* adc_msg_parse(const char* line, size_t length)
 	int ok = 1;
 	int need_terminate = 0;
 	struct linked_list* feature_cast_list;
+	size_t features = 0;
 
 	if (length < 4)
 		return NULL;
@@ -479,7 +480,12 @@ struct adc_message* adc_msg_parse(const char* line, size_t length)
 				else
 					feature_cast_list = command->feature_cast_exclude;
 
-				if (n + 4 > length)
+				/* Matching costs one lookup per feature per user, so the list
+				   is kept short. Refused rather than cut: a feature left out
+				   would send the message to the wrong users. Duplicates
+				   count, since the length of the list is what locates the
+				   arguments that follow (adc_msg_get_arg_offset). */
+				if (n + 4 > length || ++features > ADC_FEATURE_CAST_MAX)
 				{
 					ok = 0;
 					break;
@@ -644,6 +650,27 @@ struct adc_message* adc_msg_construct(fourcc_t fourcc, size_t size)
 }
 
 
+/*
+ * Where the named arguments of a message may start: at the space before the
+ * first of them, or the end of the message.
+ *
+ * The first argument of a MSG is its text, which is whatever the user typed: one
+ * starting with "TS" or "RT" is not a timestamp or a rich text flag, and must be
+ * neither read nor removed as one.
+ */
+static int adc_msg_get_named_offset(struct adc_message* cmd)
+{
+	int offset = adc_msg_get_arg_offset(cmd);
+	const char* next;
+
+	if (offset < 0 || (size_t) offset + 1 >= cmd->length || strncmp(&cmd->cache[1], "MSG", 3))
+		return offset;
+
+	next = memchr(&cmd->cache[offset + 1], ' ', cmd->length - (offset + 1));
+	return next ? (int) (next - cmd->cache) : (int) cmd->length;
+}
+
+
 int adc_msg_remove_named_argument(struct adc_message* cmd, const char prefix_[2])
 {
 	char* start;
@@ -652,7 +679,7 @@ int adc_msg_remove_named_argument(struct adc_message* cmd, const char prefix_[2]
 	size_t endlen;
 	char prefix[4] = { ' ', prefix_[0], prefix_[1], '\0' };
 	int found = 0;
-	int arg_offset = adc_msg_get_arg_offset(cmd);
+	int arg_offset = adc_msg_get_named_offset(cmd);
 	size_t temp_len = 0;
 
 	if (arg_offset < 0 || (size_t) arg_offset >= cmd->length)
@@ -709,7 +736,7 @@ int adc_msg_has_named_argument(struct adc_message* cmd, const char prefix_[2])
 	int count = 0;
 	char* start;
 	char prefix[4] = { ' ', prefix_[0], prefix_[1], '\0' };
-	int arg_offset = adc_msg_get_arg_offset(cmd);
+	int arg_offset = adc_msg_get_named_offset(cmd);
 
 	ADC_MSG_ASSERT(cmd);
 
@@ -737,7 +764,7 @@ char* adc_msg_get_named_argument(struct adc_message* cmd, const char prefix_[2])
 	char* argument;
 	size_t length;
 	char prefix[4] = { ' ', prefix_[0], prefix_[1], '\0' };
-	int arg_offset = adc_msg_get_arg_offset(cmd);
+	int arg_offset = adc_msg_get_named_offset(cmd);
 
 	ADC_MSG_ASSERT(cmd);
 
@@ -765,6 +792,64 @@ char* adc_msg_get_named_argument(struct adc_message* cmd, const char prefix_[2])
 	return argument;
 }
 
+
+int adc_msg_clean_arguments(struct adc_message* cmd, int unique, const char* keep)
+{
+	unsigned char seen[65536 / 8];
+	int offset = adc_msg_get_arg_offset(cmd);
+	int removed = 0;
+	char* in;
+	char* out;
+	char* end;
+
+	if (offset < 0 || (size_t) offset >= cmd->length)
+		return 0;
+
+	memset(seen, 0, sizeof(seen));
+	adc_msg_unterminate(cmd);
+	end = &cmd->cache[cmd->length];
+	in = out = &cmd->cache[offset];
+
+	/* Each argument is taken together with the space in front of it. */
+	while (in < end && *in == ' ')
+	{
+		char* next = memchr(in + 1, ' ', (size_t) (end - (in + 1)));
+		size_t len = (size_t) ((next ? next : end) - in);
+		int drop = (len == 1);
+
+		if (unique && len >= 3)
+		{
+			unsigned int name = ((unsigned int) (unsigned char) in[1] << 8) | (unsigned char) in[2];
+			const char* k;
+			int kept = 0;
+			for (k = keep; k[0] && k[1]; k += 2)
+				kept |= (k[0] == in[1] && k[1] == in[2]);
+			drop = !kept && (seen[name / 8] & (1 << (name % 8)));
+			seen[name / 8] |= (unsigned char) (1 << (name % 8));
+		}
+
+		if (drop)
+		{
+			removed++;
+		}
+		else
+		{
+			memmove(out, in, len);
+			out += len;
+		}
+		in += len;
+	}
+
+	if (removed)
+	{
+		memmove(out, in, (size_t) (end - in)); /* nothing, for a well-formed message */
+		out += end - in;
+		*out = '\0';
+		adc_msg_set_length(cmd, (size_t) (out - cmd->cache));
+	}
+	adc_msg_terminate(cmd);
+	return removed;
+}
 
 int adc_msg_replace_named_argument(struct adc_message* cmd, const char prefix[2], const char* string)
 {

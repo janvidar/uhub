@@ -27,6 +27,29 @@
 #include "core/route.h"
 #include "core/usermanager.h"
 
+int route_user_may_send(const struct adc_message* msg)
+{
+	/* The command without its context letter. */
+	switch (msg->cmd & 0x00ffffff)
+	{
+		case FOURCC(0, 'S', 'I', 'D'):
+		case FOURCC(0, 'S', 'U', 'P'):
+		case FOURCC(0, 'G', 'P', 'A'):
+		case FOURCC(0, 'P', 'A', 'S'):
+		case FOURCC(0, 'I', 'N', 'F'):
+		case FOURCC(0, 'Q', 'U', 'I'):
+		case FOURCC(0, 'C', 'M', 'D'):
+		case FOURCC(0, 'T', 'C', 'P'): /* HBRI */
+			return 0;
+
+		case FOURCC(0, 'S', 'T', 'A'):
+			return msg->cache[0] == 'D' || msg->cache[0] == 'E';
+
+		default:
+			return 1;
+	}
+}
+
 /*
  * RTF0: the RT flag is only meaningful to clients that negotiated RTF0, so a
  * rich text message is relayed in two variants -- the original to RTF0 clients,
@@ -151,17 +174,24 @@ size_t get_max_send_queue_soft(struct hub_info* hub)
  */
 static int check_send_queue(struct hub_info* hub, struct hub_user* user, struct adc_message* msg)
 {
+	size_t queued = user->send_queue->size;
+
 	if (user_flag_get(user, flag_user_list))
 		return 1;
 
-	if ((user->send_queue->size + msg->length) > get_max_send_queue(hub))
+	/* What is left of the user list sent at login is not a sign of a client
+	   failing to keep up, however large the hub. */
+	user->login_backlog = MIN(user->login_backlog, queued);
+	queued -= user->login_backlog;
+
+	if ((queued + msg->length) > get_max_send_queue(hub))
 	{
 		user_flag_set(user, flag_choke);
 		LOG_WARN("send queue overflowed, disconnecting user.");
 		return -1;
 	}
 
-	if (user->send_queue->size > get_max_send_queue_soft(hub))
+	if (queued > get_max_send_queue_soft(hub))
 	{
 		user_flag_set(user, flag_choke);
 		LOG_WARN("send queue soft overflowed.");
@@ -273,8 +303,11 @@ int route_flush_pipeline(struct hub_info* hub, struct hub_user* u)
 static int route_to_all_ex(struct hub_info* hub, struct adc_message* rich, struct adc_message* plain) /* iterate users */
 {
 	struct hub_user* user;
+	struct node* cursor;
 	hub->metrics.broadcasts++;
-	LIST_FOREACH(struct hub_user*, user, hub->users->list,
+	/* A recipient that cannot keep up is dropped, and while the hub is shutting
+	   down that takes it off the list at once. */
+	LIST_FOREACH_SAFE(struct hub_user*, user, hub->users->list, cursor,
 	{
 		route_to_user(hub, user, route_rtf0_variant(user, rich, plain));
 	});
@@ -293,8 +326,9 @@ static int route_to_subscribers_ex(struct hub_info* hub, struct adc_message* com
 	char* tmp;
 
 	struct hub_user* user;
+	struct node* cursor;
 	hub->metrics.feature_casts++;
-	LIST_FOREACH(struct hub_user*, user, hub->users->list,
+	LIST_FOREACH_SAFE(struct hub_user*, user, hub->users->list, cursor,
 	{
 		if (user->feature_cast)
 		{

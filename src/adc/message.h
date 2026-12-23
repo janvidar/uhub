@@ -28,6 +28,10 @@
 
 struct hub_user;
 
+/* Longest feature list of an F message ("+TCP4-NAT0..."); one with more is
+   not a valid message. Real clients name one or two. */
+#define ADC_FEATURE_CAST_MAX 16
+
 struct adc_message
 {
 	fourcc_t cmd;
@@ -180,6 +184,18 @@ extern int adc_msg_replace_named_argument(struct adc_message* cmd, const char pr
  * @return  0 if successful, or -1 if an error occurred.
  */
 extern int adc_msg_add_timestamp(struct adc_message* cmd, time_t timestamp);
+
+/**
+ * Remove empty arguments (two spaces in a row, or one at the end). With unique
+ * set, also remove every named argument that repeats an earlier one, so that all
+ * who read the message see the same value -- except for the names listed in keep
+ * ("NIID"), for a caller that wants to refuse those itself.
+ *
+ * Not for MSG, whose first argument is text.
+ *
+ * @return the number of arguments removed.
+ */
+extern int adc_msg_clean_arguments(struct adc_message* cmd, int unique, const char* keep);
 
 /**
  * Append an argument

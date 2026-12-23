@@ -834,6 +834,75 @@ EXO_TEST(adc_message_timestamp_readback, {
 	return ok;
 });
 
+/* An F message with n features; whether it is accepted. */
+static int feature_cast_accepted(int n)
+{
+	char line[1024];
+	struct adc_message* msg;
+	int i;
+	int ok;
+	strcpy(line, "FMSG AAAB ");
+	for (i = 0; i < n; i++)
+		strcat(line, (i & 1) ? "-NAT0" : "+TCP4");
+	strcat(line, " Hello\n");
+	msg = adc_msg_parse_verify(g_user, line, strlen(line));
+	ok = msg != NULL;
+	if (msg)
+	{
+		char* text = adc_msg_get_argument(msg, 0);
+		ok = text && strcmp(text, "Hello") == 0;
+		hub_free(text);
+	}
+	adc_msg_free(msg);
+	return ok;
+}
+
+EXO_TEST(adc_message_feature_cast_limit, {
+	return feature_cast_accepted(ADC_FEATURE_CAST_MAX)
+		&& !feature_cast_accepted(ADC_FEATURE_CAST_MAX + 1)
+		&& !feature_cast_accepted(150);
+});
+
+
+/* The text of a MSG is not a flag, whatever it starts with. */
+EXO_TEST(adc_message_text_is_not_a_flag, {
+	struct adc_message* msg = adc_msg_create("DMSG AAAB AAAC RT1 ME1\n");
+	struct adc_message* inf = adc_msg_create("BINF AAAB NIfoo\n");
+	char* me = adc_msg_get_named_argument(msg, "ME");
+	char* nick = adc_msg_get_named_argument(inf, "NI");
+	int ok = !adc_msg_has_named_argument(msg, "RT")
+		&& !adc_msg_get_named_argument(msg, "RT")
+		&& me && !strcmp(me, "1")
+		&& nick && !strcmp(nick, "foo"); /* others start with one */
+	hub_free(me);
+	hub_free(nick);
+	adc_msg_free(msg);
+	adc_msg_free(inf);
+	return ok;
+});
+
+/* -- arguments that clients would read differently ------------------------ */
+
+static int clean_is(const char* line, int unique, const char* keep, const char* expect)
+{
+	struct adc_message* msg = adc_msg_create(line);
+	int ok;
+	if (!msg)
+		return 0;
+	adc_msg_clean_arguments(msg, unique, keep);
+	ok = !strcmp(msg->cache, expect) && msg->length == strlen(expect);
+	if (!ok)
+		fprintf(stderr, "\n    got \"%s\"\n", msg->cache);
+	adc_msg_free(msg);
+	return ok;
+}
+
+EXO_TEST(adc_clean_untouched, { return clean_is("BINF AAAB NIx SUTCP4\n", 1, "", "BINF AAAB NIx SUTCP4\n"); });
+EXO_TEST(adc_clean_empty, { return clean_is("BSCH AAAB ANa  ANb \n", 0, "", "BSCH AAAB ANa ANb\n"); });
+EXO_TEST(adc_clean_repeats_kept, { return clean_is("BSCH AAAB ANa ANb\n", 0, "", "BSCH AAAB ANa ANb\n"); });
+EXO_TEST(adc_clean_duplicate, { return clean_is("BINF AAAB SUTCP4 NIx SUADCS\n", 1, "", "BINF AAAB SUTCP4 NIx\n"); });
+EXO_TEST(adc_clean_duplicate_exempt, { return clean_is("BINF AAAB NIa NIb SUx SUy\n", 1, "NIID", "BINF AAAB NIa NIb SUx\n"); });
+
 EXO_TEST(adc_message_last, {
 	hub_free(g_user);
 	g_user = 0;
