@@ -1296,3 +1296,131 @@ EXO_TEST(link_auth_untagged_reply_ignored, {
 	link_auth_pending_forget(u);
 	return ok;
 });
+
+/* -------------------------------------------------------------------------
+ * Long lines, and a peer that reads slowly
+ * ------------------------------------------------------------------------- */
+
+/* prefix, n times c, and a newline; free with hub_free. */
+static char* lt_long_line(const char* prefix, char c, size_t n)
+{
+	size_t plen = strlen(prefix);
+	char* line = hub_malloc(plen + n + 2);
+	memcpy(line, prefix, plen);
+	memset(line + plen, c, n);
+	line[plen + n] = '\n';
+	line[plen + n + 1] = 0;
+	return line;
+}
+
+/* Send n bytes of text from a remote user, in pieces; returns whether the link
+   survived and the local user got it. */
+static int lt_long_chat(size_t n)
+{
+	char* line = NULL;
+	char* expect = NULL;
+	size_t off;
+	size_t len;
+	int ok = 0;
+	if (!lt_server_handshake() || !lt_add_local_users())
+		goto done;
+	lt_send(LT_REMOTE_INF);
+	line = lt_long_line("LRTE BMSG AAAD ", 'x', n);
+	len = strlen(line);
+	for (off = 0; off < len; off += 7000)
+	{
+		char part[7001];
+		size_t m = len - off < 7000 ? len - off : 7000;
+		memcpy(part, line + off, m);
+		part[m] = 0;
+		lt_send(part);
+	}
+	expect = lt_long_line("BMSG AAAD ", 'x', n);
+	expect[strlen(expect) - 1] = 0;
+	ok = !lt_p.closed && lt_queued(lt_local_target, expect);
+done:
+	hub_free(line);
+	hub_free(expect);
+	link_stop(lt_hub);
+	lt_remove_local_users();
+	return ok;
+}
+
+/* Anything a user may say has to cross: a line the peer refuses takes the
+   whole link down with it. */
+EXO_TEST(link_long_chat_1500,  { return lt_long_chat(1500); });
+EXO_TEST(link_long_chat_60000, { return lt_long_chat(60000); });
+
+/* There is still a limit. */
+EXO_TEST(link_endless_line_closes, {
+	char* part = lt_long_line("", 'x', 8000);
+	int i;
+	part[8000] = 0;
+	if (!lt_server_handshake())
+	{
+		hub_free(part);
+		return 0;
+	}
+	for (i = 0; i < 7; i++)
+		lt_send(part);
+	if (!lt_p.closed)
+		for (i = 0; i < 3; i++)
+			lt_send(part);
+	hub_free(part);
+	return lt_p.closed;
+});
+
+/* A peer that does not read for a while still gets every line whole and in
+   order once it does. */
+EXO_TEST(link_blocked_writes_resume, {
+	enum { lines = 40, text = 30000 };
+	static char buf[65536];
+	int i;
+	int idle = 0;
+	size_t pos = 0;      /* within the current line */
+	int line = 0;
+	int ok = 1;
+	if (!lt_server_handshake() || !lt_add_local_users())
+	{
+		lt_remove_local_users();
+		return 0;
+	}
+	for (i = 0; i < lines; i++)
+	{
+		char* s = lt_long_line("BMSG AAAE ", (char) ('A' + i % 26), text);
+		struct adc_message* msg = adc_msg_create(s);
+		msg->source = lt_local_op->id.sid;
+		link_relay_broadcast(lt_hub, msg);
+		adc_msg_free(msg);
+		hub_free(s);
+	}
+	while (ok && line < lines && idle < 5)
+	{
+		ssize_t n = read(lt_p.fd, buf, sizeof(buf));
+		ssize_t k;
+		if (n <= 0)
+		{
+			idle++;
+			net_con_callback(lt_p.con, NET_EVENT_WRITE);
+			continue;
+		}
+		idle = 0;
+		for (k = 0; k < n && ok; k++)
+		{
+			static const char head[] = "LRTE BMSG AAAE ";
+			const size_t hlen = sizeof(head) - 1;
+			char want = pos < hlen ? head[pos] : pos < hlen + text ? (char) ('A' + line % 26) : '\n';
+			ok = buf[k] == want;
+			if (want == '\n')
+			{
+				line++;
+				pos = 0;
+			}
+			else
+				pos++;
+		}
+	}
+	link_stop(lt_hub);
+	lt_remove_local_users();
+	return ok && line == lines;
+});

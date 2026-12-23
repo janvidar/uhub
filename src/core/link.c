@@ -130,6 +130,7 @@ int link_make_nonce(char* out)
 #include <sys/un.h>   /* Unix-domain worker links; POSIX only (see UDS section) */
 #endif
 #include <unistd.h>
+#include "uhub_limits.h"
 #include "core/config.h"
 #include "core/hub.h"
 #include "core/inf.h"
@@ -141,13 +142,39 @@ int link_make_nonce(char* out)
 #include "util/credentials.h"
 #include "plugin_api/types.h"
 
+/* Longest handshake line, and the size of the lines this file formats itself. */
 #define LINK_RECV_MAX 1024
+
+/* Longest line on an established link, newline included: anything a client can
+   say (max_recv_buffer is capped at MAX_RECV_BUF), plus the link command in
+   front of it and the fields the hub adds. Fixed rather than taken from the
+   configuration, since the two ends may be configured differently. */
+#define LINK_LINE_MAX (MAX_RECV_BUF + 256)
+
+/* Receive buffer of an established link: a partial line of the longest kind,
+   and still room for a whole TLS record. */
+#define LINK_RECV_BUF (LINK_LINE_MAX + 16384)
+
+/* A peer that leaves more than this unread is given up on. The roster of a
+   large hub goes out in one burst, so the limit also grows with the hub (see
+   link_send_limit). */
+#define LINK_SEND_MAX (8 * 1024 * 1024)
+
 #define LINK_TIMEOUT  30
 
 enum link_state
 {
 	link_state_handshake,
 	link_state_established,
+};
+
+/* Bytes waiting to be written: data[pos..len). */
+struct link_buf
+{
+	char* data;
+	size_t pos;
+	size_t len;
+	size_t cap;
 };
 
 struct hub_link
@@ -161,8 +188,13 @@ struct hub_link
 	int got_ok;                             /* we received the peer's LACK */
 	char nonce[LINK_NONCE_LEN + 1];         /* the challenge WE sent */
 	char peer_nonce[LINK_NONCE_LEN + 1];    /* the challenge the peer sent us */
-	char recvbuf[LINK_RECV_MAX];
+	char* recvbuf;
+	size_t recvcap;                         /* LINK_RECV_MAX, then LINK_RECV_BUF once established */
 	size_t recvlen;
+	struct link_buf sending;                /* being written; a blocked write is retried from the same bytes */
+	struct link_buf queued;                 /* what follows it */
+	int want_write;                         /* waiting for the socket to take more */
+	int broken;                             /* a write failed: nothing more is sent, and the link is about to close */
 	char* peer_desc;                        /* for logging */
 	int granted_node_id;                    /* coordinator side: window index granted to this link, or -1 */
 };
@@ -246,6 +278,10 @@ static void link_remove_remote_users(struct hub_link* link);
 
 static void link_disconnect(struct hub_link* link)
 {
+	/* Nothing more goes out here: what follows tells our clients about the
+	   users that are lost, and must not write to this peer. */
+	link->broken = 1;
+
 	/* Netsplit: drop every remote user we learned over this link before the
 	   link struct goes away, telling local clients those users have quit. */
 	link_remove_remote_users(link);
@@ -266,6 +302,9 @@ static void link_disconnect(struct hub_link* link)
 	if (g_links)
 		list_remove(g_links, link);
 	hub_free(link->peer_desc);
+	hub_free(link->recvbuf);
+	hub_free(link->sending.data);
+	hub_free(link->queued.data);
 	hub_free(link);
 }
 
@@ -290,6 +329,130 @@ static int link_field_ok(const char* field)
 	return field && !strpbrk(field, "\r\n");
 }
 
+/* How much a peer may leave unread: enough for a full roster. */
+static size_t link_send_limit(struct hub_link* link)
+{
+	return MAX((size_t) LINK_SEND_MAX,
+		(size_t) link->hub->config->max_recv_buffer * hub_get_user_count(link->hub));
+}
+
+static int link_buf_append(struct link_buf* b, const char* bytes, size_t len)
+{
+	if (!len)
+		return 0;
+
+	if (b->len + len > b->cap)
+	{
+		size_t cap = MAX(b->cap * 2, b->len + len);
+		char* data = (char*) hub_realloc(b->data, cap);
+		if (!data)
+			return -1;
+		b->cap = cap;
+		b->data = data;
+	}
+	memcpy(b->data + b->len, bytes, len);
+	b->len += len;
+	return 0;
+}
+
+/* Give up on a link that cannot be written to. The callers are in the middle
+   of walking the links or the users, so it is closed from the event loop. */
+static void link_set_broken(struct hub_link* link)
+{
+	link->broken = 1;
+	net_con_set_timeout(link->connection, 1);
+}
+
+/* Write as much as the socket takes, and ask for an event if some is left.
+   Returns -1 if the link is broken. */
+static int link_flush(struct hub_link* link)
+{
+	int want_write = 0;
+
+	while (!link->broken)
+	{
+		struct link_buf* b = &link->sending;
+		ssize_t ret;
+
+		if (b->pos == b->len)
+		{
+			struct link_buf empty;
+			memset(&empty, 0, sizeof(empty));
+			if (!link->queued.len)
+			{
+				/* All sent. Keep a small buffer for the next line, but not
+				   one that grew for a roster. */
+				b->pos = b->len = 0;
+				if (b->cap > LINK_LINE_MAX)
+				{
+					hub_free(b->data);
+					*b = empty;
+				}
+				break;
+			}
+			hub_free(b->data);
+			*b = link->queued;
+			link->queued = empty;
+		}
+
+		/* `sending` is never appended to, so that after a blocked TLS write
+		   this is the same buffer and length again, as SSL_write() requires. */
+		ret = net_con_send(link->connection, b->data + b->pos, b->len - b->pos);
+		if (ret < 0)
+		{
+			LOG_WARN("link: unable to write to %s; closing the link", link->peer_desc);
+			link_set_broken(link);
+		}
+		else if (ret == 0)
+		{
+			want_write = 1;
+			break;
+		}
+		else
+			b->pos += (size_t) ret;
+	}
+
+	if (link->broken)
+		return -1;
+	if (want_write != link->want_write)
+	{
+		link->want_write = want_write;
+		net_con_update(link->connection, NET_EVENT_READ | (want_write ? NET_EVENT_WRITE : 0));
+	}
+	return 0;
+}
+
+/* Send prefix (may be empty) and body as one line. It is sent whole or not at
+   all: what the socket does not take now is kept and sent when it does.
+   Returns -1 if the line was not sent. */
+static int link_write(struct hub_link* link, const char* prefix, const char* body, size_t len)
+{
+	size_t plen = strlen(prefix);
+
+	if (link->broken)
+		return -1;
+	if (plen + len > LINK_LINE_MAX)
+	{
+		/* The peer would close the link on it. */
+		LOG_WARN("link: not sending a line of %d bytes to %s: too long", (int) (plen + len), link->peer_desc);
+		return -1;
+	}
+	if (link->sending.len - link->sending.pos + link->queued.len + plen + len > link_send_limit(link))
+	{
+		LOG_WARN("link: %s is not reading what it is sent; closing the link", link->peer_desc);
+		link_set_broken(link);
+		return -1;
+	}
+	if (link_buf_append(&link->queued, prefix, plen) < 0 || link_buf_append(&link->queued, body, len) < 0)
+	{
+		link_set_broken(link); /* OOM: half a line may be queued */
+		return -1;
+	}
+
+	/* Already waiting for the socket: the event will send this too. */
+	return link->want_write ? 0 : link_flush(link);
+}
+
 static int link_send_line(struct hub_link* link, const char* buf, size_t len)
 {
 	if (!link_is_one_line(buf, len))
@@ -297,7 +460,7 @@ static int link_send_line(struct hub_link* link, const char* buf, size_t len)
 		LOG_WARN("link: refusing to send a malformed line to %s", link->peer_desc);
 		return -1;
 	}
-	return (net_con_send(link->connection, buf, len) == (ssize_t) len) ? 0 : -1;
+	return link_write(link, "", buf, len);
 }
 
 /* Send `prefix` followed by `body`, which must itself be one line (an ADC
@@ -309,8 +472,7 @@ static int link_send_prefixed(struct hub_link* link, const char* prefix, const c
 		LOG_WARN("link: refusing to send a malformed line to %s", link->peer_desc);
 		return -1;
 	}
-	net_con_send(link->connection, prefix, strlen(prefix));
-	return (net_con_send(link->connection, body, len) == (ssize_t) len) ? 0 : -1;
+	return link_write(link, prefix, body, len);
 }
 
 /* Send one line to every established link. */
@@ -328,7 +490,7 @@ static void link_send_all(const char* buf, size_t len)
 
 static int link_sendf(struct hub_link* link, const char* fmt, ...)
 {
-	char buf[LINK_RECV_MAX - 1]; /* the peer's limit, including the newline */
+	char buf[LINK_RECV_MAX - 1]; /* the peer's limit during the handshake, including the newline */
 	va_list ap;
 	int n;
 
@@ -338,8 +500,6 @@ static int link_sendf(struct hub_link* link, const char* fmt, ...)
 	if (n <= 0 || n >= (int) sizeof(buf))
 		return -1;
 
-	/* Messages are small and the socket buffer is normally empty, so a single
-	   write completes. TODO: buffer if links ever carry bulk traffic. */
 	return link_send_line(link, buf, (size_t) n);
 }
 
@@ -751,42 +911,65 @@ static int link_process_line(struct hub_link* link, const char* line)
 	return 0;
 }
 
+/* The longest line this link may receive now, newline included. A peer that
+   has not proven itself gets no large buffer. */
+static size_t link_line_limit(const struct hub_link* link)
+{
+	return link->state == link_state_established ? LINK_LINE_MAX : LINK_RECV_MAX - 1;
+}
+
 static int link_handle_read(struct hub_link* link)
 {
-	char* start;
-	char* nl;
-	size_t remain;
-	ssize_t r = net_con_recv(link->connection, link->recvbuf + link->recvlen,
-		LINK_RECV_MAX - link->recvlen - 1);
+	size_t space;
+	ssize_t r;
 
-	if (r == 0)
-		return 0;  /* EWOULDBLOCK */
-	if (r < 0)
-		return -1; /* closed/error */
-
-	link->recvlen += (size_t) r;
-	link->recvbuf[link->recvlen] = 0;
-
-	start = link->recvbuf;
-	while ((nl = memchr(start, '\n', (link->recvbuf + link->recvlen) - start)) != NULL)
+	do
 	{
-		*nl = 0;
-		if (nl > start && nl[-1] == '\r')
-			nl[-1] = 0;
-		if (link_process_line(link, start) < 0)
+		char* start;
+		char* nl;
+
+		if (link->state == link_state_established && link->recvcap < LINK_RECV_BUF)
+		{
+			char* grown = (char*) hub_realloc(link->recvbuf, LINK_RECV_BUF);
+			if (!grown)
+				return -1;
+			link->recvcap = LINK_RECV_BUF;
+			link->recvbuf = grown;
+		}
+
+		space = link->recvcap - link->recvlen - 1;
+		r = net_con_recv(link->connection, link->recvbuf + link->recvlen, space);
+		if (r == 0)
+			return 0;  /* EWOULDBLOCK */
+		if (r < 0)
+			return -1; /* closed/error */
+
+		link->recvlen += (size_t) r;
+		link->recvbuf[link->recvlen] = 0;
+
+		start = link->recvbuf;
+		while ((nl = memchr(start, '\n', (link->recvbuf + link->recvlen) - start)) != NULL)
+		{
+			*nl = 0;
+			if (nl > start && nl[-1] == '\r')
+				nl[-1] = 0;
+			if (link_process_line(link, start) < 0)
+				return -1;
+			start = nl + 1;
+		}
+
+		link->recvlen = (link->recvbuf + link->recvlen) - start;
+		memmove(link->recvbuf, start, link->recvlen);
+
+		if (link->recvlen >= link_line_limit(link))
+		{
+			LOG_WARN("link: oversized line from %s", link->peer_desc);
 			return -1;
-		start = nl + 1;
-	}
+		}
 
-	remain = (link->recvbuf + link->recvlen) - start;
-	memmove(link->recvbuf, start, remain);
-	link->recvlen = remain;
-
-	if (link->recvlen >= LINK_RECV_MAX - 1)
-	{
-		LOG_WARN("link: oversized handshake line from %s", link->peer_desc);
-		return -1;
-	}
+		/* The rest of a TLS record that did not fit is in the TLS buffer,
+		   where no read event announces it. */
+	} while ((size_t) r == space && net_con_is_ssl(link->connection));
 	return 0;
 }
 
@@ -797,7 +980,8 @@ static void link_net_event(struct net_connection* con, int events, void* arg)
 
 	if (events & NET_EVENT_TIMEOUT)
 	{
-		LOG_WARN("link: handshake timed out with %s", link->peer_desc);
+		if (!link->broken) /* else link_set_broken() has said why */
+			LOG_WARN("link: handshake timed out with %s", link->peer_desc);
 		link_disconnect(link);
 		return;
 	}
@@ -806,9 +990,14 @@ static void link_net_event(struct net_connection* con, int events, void* arg)
 		link_disconnect(link);
 		return;
 	}
+	if ((events & NET_EVENT_WRITE) && link->want_write && link_flush(link) < 0)
+	{
+		link_disconnect(link);
+		return;
+	}
 	if (events & NET_EVENT_READ)
 	{
-		if (link_handle_read(link) < 0)
+		if (link_handle_read(link) < 0 || link->broken)
 			link_disconnect(link);
 	}
 }
@@ -822,6 +1011,13 @@ static struct hub_link* link_create_internal(struct hub_info* hub, int is_client
 	link->is_client = is_client;
 	link->state = link_state_handshake;
 	link->granted_node_id = -1;
+	link->recvcap = LINK_RECV_MAX;
+	link->recvbuf = (char*) hub_malloc(link->recvcap);
+	if (!link->recvbuf)
+	{
+		hub_free(link);
+		return 0;
+	}
 	link->peer_desc = hub_strdup(desc ? desc : "?");
 	if (g_links)
 		list_append(g_links, link);
