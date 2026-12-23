@@ -205,6 +205,13 @@ struct seed_cc_policy
 	/** Our own CID, as the hub knows us; sent in our CINF. Required. */
 	const char* cid;
 
+	/**
+	 * Serve nothing: never dial a peer that wants to download, and answer any
+	 * request for content as if the cache were empty. For a client whose cache
+	 * is its own (uhub-fuse), where answering tells a stranger what was read.
+	 */
+	int no_uploads;
+
 	/** Concurrent uploads across this module. 0 means no limit. */
 	size_t max_concurrent_upload;
 

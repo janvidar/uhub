@@ -947,6 +947,29 @@ static int handle_openssl_error(struct net_connection* con, int ret, int read)
 	return -2;
 }
 
+/*
+ * Finish one step of a handshake. Until it is complete only the event OpenSSL is
+ * waiting for is watched: a socket is nearly always writable, so watching for
+ * that without need spins the event loop for as long as the peer stays silent.
+ */
+static ssize_t handshake_step_done(struct net_connection* con, ssize_t ret)
+{
+	struct net_ssl_openssl* handle = get_handle(con);
+
+	if (ret > 0)
+	{
+		net_ssl_set_state(handle, tls_st_connected);
+		handle->ssl_read_events = 0;
+		net_ssl_update(con, NET_EVENT_READ);
+		return ret;
+	}
+
+	ret = handle_openssl_error(con, ret, 1);
+	if (ret == 0)
+		net_backend_update(con, handle->ssl_read_events);
+	return ret;
+}
+
 ssize_t net_con_ssl_accept(struct net_connection* con)
 {
 	struct net_ssl_openssl* handle = get_handle(con);
@@ -959,15 +982,13 @@ ssize_t net_con_ssl_accept(struct net_connection* con)
 	ERR_clear_error();
 	ret = SSL_accept(handle->ssl);
 	LOG_PROTO("SSL_accept() ret=%d", ret);
+	ret = handshake_step_done(con, ret);
 	if (ret > 0)
 	{
-		net_con_update(con, NET_EVENT_READ);
-		net_ssl_set_state(handle, tls_st_connected);
-                net_stats_tls_add_accept();
+		net_stats_tls_add_accept();
 		log_openssl_established(con, "accepted");
-		return ret;
 	}
-	return handle_openssl_error(con, ret, 1);
+	return ret;
 }
 
 ssize_t net_con_ssl_connect(struct net_connection* con)
@@ -981,19 +1002,16 @@ ssize_t net_con_ssl_connect(struct net_connection* con)
 	ret = SSL_connect(handle->ssl);
 	LOG_PROTO("SSL_connect() ret=%d", ret);
 
+	ret = handshake_step_done(con, ret);
 	if (ret > 0)
 	{
-		net_con_update(con, NET_EVENT_READ);
-		net_ssl_set_state(handle, tls_st_connected);
-                net_stats_tls_add_connect();
+		net_stats_tls_add_connect();
 		log_openssl_established(con, "dialled");
-		return ret;
 	}
-	
-	ret = handle_openssl_error(con, ret, 1);
-	
-        if (ret != 0)
-            LOG_ERROR("net_con_ssl_connect: ret=%d", ret);
+	else if (ret < 0)
+	{
+		LOG_ERROR("net_con_ssl_connect: ret=%d", (int) ret);
+	}
 	return ret;
 }
 
@@ -1129,6 +1147,11 @@ void net_ssl_update(struct net_connection* con, int events)
 {
 	struct net_ssl_openssl* handle = get_handle(con);
 	handle->events = events;
+
+	/* The handshake decides what it waits for; see handshake_step_done(). */
+	if (handle->state == tls_st_accepting || handle->state == tls_st_connecting)
+		return;
+
 	net_backend_update(con, handle->events | handle->ssl_read_events | handle->ssl_write_events);
 }
 

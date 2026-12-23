@@ -1535,6 +1535,7 @@ static void scc_reset(void)
 	scc_policy.ingest_interval = 300;
 	scc_policy.ingest_per_user = 0;
 	scc_policy.ingest_quota_kb = 0;
+	scc_policy.no_uploads = 0;
 	seed_cache_unblock(scc_cache, scc_dl_tth);
 	seed_cache_remove(scc_cache, scc_dl_tth, "test");
 }
@@ -2635,6 +2636,41 @@ EXO_TEST(seedcc_refuses_without_our_own_cid, {
 	broken.cid = "not-a-cid";
 	return seed_cc_may_dial(&broken, &scc_peer) == 0;
 });
+
+/* --- serving nothing ------------------------------------------------------ */
+
+/* A client whose cache is its own (uhub-fuse) never dials to serve, ... */
+EXO_TEST(seedcc_no_uploads_never_dials, {
+	int before;
+	scc_reset();
+	before = seed_cc_may_dial(&scc_policy, &scc_peer);
+	scc_policy.no_uploads = 1;
+	return before == 1 && seed_cc_may_dial(&scc_policy, &scc_peer) == 0 &&
+	       seed_cc_connect_to_peer(&scc_policy, &scc_peer, "ADC/1.0", 4000, "token") == 0;
+});
+
+/* ...and says of a file it holds what it says of one it does not, whichever way
+   it is asked. */
+static int scc_refused_when_private(const char* request)
+{
+	char line[512];
+	int ok;
+	scc_reset();
+	scc_policy.no_uploads = 1;
+	if (!seed_grant_issue(scc_grants, "private-token", SCC_CID, NULL, time(NULL)) || !scc_open_connection())
+		return 0;
+	snprintf(line, sizeof(line), "CINF ID%s TOprivate-token\n", SCC_CID);
+	ok = scc_handshake() && scc_send(line);
+	snprintf(line, sizeof(line), request, scc_tth);
+	ok = ok && scc_send(line) && scc_read_line(line, sizeof(line))
+		&& strcmp(line, "CSTA 151 File\\snot\\savailable") == 0;
+	scc_close_connection();
+	return ok;
+}
+
+EXO_TEST(seedcc_no_uploads_refuses_the_file, { return scc_refused_when_private("CGET file TTH/%s 0 -1\n"); });
+EXO_TEST(seedcc_no_uploads_refuses_the_leaves, { return scc_refused_when_private("CGET tthl TTH/%s 0 -1\n"); });
+EXO_TEST(seedcc_no_uploads_refuses_its_metadata, { return scc_refused_when_private("CGFI file TTH/%s\n"); });
 
 /* --- nothing left behind -------------------------------------------------- */
 

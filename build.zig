@@ -135,6 +135,7 @@ const fuse_daemon_sources = [_][]const u8{
 const tcc_sources = [_][]const u8{
     "test_adchbri.tcc",
     "test_adcroster.tcc",
+    "test_adcclient.tcc",
     "test_adcs.tcc",
     "test_auth.tcc",
     "test_bbs.tcc",

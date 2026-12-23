@@ -1584,6 +1584,8 @@ static int cc_handle_line(struct seed_cc_connection* b, const char* line, size_t
 			return cc_handle_inf(b, &req);
 
 		case CC_STATE_READY:
+			if (b->policy->no_uploads)
+				return cc_send_status(b, SEED_CC_STATUS_NO_FILE, "File\\snot\\savailable", 1);
 			if (req.type == SEED_CC_GET_FILE)
 				return cc_handle_get(b, &req);
 			if (req.type == SEED_CC_GFI)
@@ -1997,6 +1999,11 @@ int seed_cc_may_dial(const struct seed_cc_policy* policy, const struct seed_cc_p
 	if (!cc_policy_usable(policy))
 		return 0;
 
+	/* We only ever dial to serve: what we want ourselves, we ask a peer to
+	   bring to our own port. */
+	if (policy->no_uploads)
+		return 0;
+
 	if (!peer || !peer->addr || !peer->cid || strlen(peer->cid) != SEED_CID_LEN)
 		return 0;
 
@@ -2045,7 +2052,11 @@ static void cc_connect_cb(struct net_connect_handle* handle, enum net_connect_st
 		 * certificate, so requiring a chain would refuse every transfer. The
 		 * peer is identified by the CID in its CINF instead.
 		 */
-		net_con_ssl_handshake(con, net_con_ssl_mode_client, b->ssl_ctx);
+		if (net_con_ssl_handshake(con, net_con_ssl_mode_client, b->ssl_ctx) < 0)
+		{
+			seed_cc_destroy(b, "the TLS handshake could not be started");
+			return;
+		}
 	}
 
 	/* We connected, so we speak first. */

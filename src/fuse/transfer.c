@@ -753,7 +753,7 @@ struct fs_transfer* fs_transfer_create(struct fs_session* session, const struct 
 	t->policy.cache = t->cache;
 	t->policy.grants = t->grants;
 	t->policy.cid = t->own_cid;
-	t->policy.max_concurrent_upload = 8;
+	t->policy.no_uploads = 1;          /* The cache is what the user has read. */
 	t->policy.ingest_interval = 0;     /* We asked for these files ourselves. */
 	t->policy.ingest_per_user = 0;
 	t->policy.ingest_quota_kb = 0;

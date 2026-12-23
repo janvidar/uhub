@@ -17,6 +17,7 @@
  *
  */
 
+#include "uhub_limits.h"
 #include "tools/adcclient.h"
 
 #include "network/dnsresolver.h"
@@ -59,6 +60,14 @@ struct ADC_client_global
 };
 
 static struct ADC_client_global* g_adc_client = NULL;
+
+/* How long a hub has, from the connection being made, to get the client through
+   the TLS handshake and the login. One deadline for all of it, so a hub cannot
+   hold the client by answering a little at a time. */
+#define ADC_LOGIN_TIMEOUT 60
+#if ADC_LOGIN_TIMEOUT >= TIMEOUT_QUEUE_MAX
+#error "ADC_LOGIN_TIMEOUT must fit inside the timeout wheel (TIMEOUT_QUEUE_MAX)"
+#endif
 
 
 enum ADC_client_state
@@ -330,32 +339,29 @@ static void event_callback(struct net_connection* con, int events, void *arg)
 	ADC_TRACE;
 	struct ADC_client* client = (struct ADC_client*) net_con_get_ptr(con);
 
+	if (events == NET_EVENT_TIMEOUT)
+	{
+		LOG_WARN("adc[%s] the hub did not complete the login within %d seconds. Disconnecting.",
+			ADC_client_host(client), ADC_LOGIN_TIMEOUT);
+		ADC_client_on_disconnected(client);
+		return;
+	}
+
+	/* How the TLS layer reports a failed handshake, or a connection it has
+	   already given up on: it repeats this for as long as the socket is open. */
+	if (events & NET_EVENT_ERROR)
+	{
+		ADC_client_on_disconnected(client);
+		return;
+	}
+
 	switch (client->state)
 	{
 		case ps_conn:
-			if (events == NET_EVENT_TIMEOUT)
-			{
-				client->callback(client, ADC_CLIENT_DISCONNECTED, 0);
-				return;
-			}
 			break;
 
 		case ps_conn_ssl:
-			if (events == NET_EVENT_TIMEOUT)
-			{
-				client->callback(client, ADC_CLIENT_DISCONNECTED, 0);
-				return;
-			}
-
-			if (events == NET_EVENT_ERROR)
-			{
-				ADC_client_on_disconnected(client);
-				return;
-			}
-			else
-			{
-				ADC_client_on_connected_ssl(client);
-			}
+			ADC_client_on_connected_ssl(client);
 			break;
 
 		default:
@@ -366,11 +372,16 @@ static void event_callback(struct net_connection* con, int events, void *arg)
 					ADC_client_on_disconnected(client);
 					return; /* connection gone; don't touch it for WRITE below */
 				}
+
+				/* The owner may have disconnected over what was received. */
+				if (client->con != con)
+					return;
 			}
 
 			if (events & NET_EVENT_WRITE)
 			{
-				ADC_client_send_queue(client);
+				if (ADC_client_send_queue(client) != 0)
+					ADC_client_on_disconnected(client);
 			}
 	}
 }
@@ -1310,6 +1321,8 @@ static int ADC_client_on_recv_line(struct ADC_client* client, const char* line, 
 		struct ADC_client_callback_data raw;
 		raw.line = line;
 		client->callback(client, ADC_CLIENT_RAW_LINE, &raw);
+		if (!client->con)
+			return 0;
 	}
 
 	if (length < 4)
@@ -1550,6 +1563,7 @@ static int ADC_client_on_recv_line(struct ADC_client* client, const char* line, 
 static ssize_t ADC_client_recv(struct ADC_client* client)
 {
 	static char buf[BIG_BUFSIZE];
+	struct net_connection* con = client->con;
 	struct ioq_recv* q = client->recv_queue;
 	size_t buf_size = ioq_recv_get(q, buf, BIG_BUFSIZE);
 	ssize_t size;
@@ -1592,6 +1606,12 @@ static ssize_t ADC_client_recv(struct ADC_client* client)
 				{
 					if (ADC_client_on_recv_line(client, start, pos - start) == -1)
 						return -1;
+
+					/* The owner disconnected over that line, which it has
+					   been told of. What follows it belongs to a connection
+					   that is gone, and must not be answered. */
+					if (client->con != con)
+						return 0;
 				}
 			}
 
@@ -1915,6 +1935,7 @@ static void connect_callback(struct net_connect_handle* handle, enum net_connect
 		case net_connect_status_ok:
 			client->con = con;
 			net_con_reinitialize(client->con, event_callback, client, 0);
+			net_con_set_timeout(client->con, ADC_LOGIN_TIMEOUT);
 			ADC_client_on_connected(client);
 			break;
 
@@ -1945,6 +1966,13 @@ int ADC_client_connect(struct ADC_client* client, const char* address)
 	   let a client keep using an extension the hub has stopped announcing. */
 	client->hub_support[0] = '\0';
 	ADC_client_roster_clear(client);
+
+	/* Nor may half a line from the last connection, or something it never got
+	   to send, end up in this one. */
+	ioq_recv_set(client->recv_queue, 0, 0);
+	ioq_send_destroy(client->send_queue);
+	client->send_queue = ioq_send_create();
+	client->flags &= ~cflag_choke;
 
 	/* Both the addresses and the lookup that finds them belong to one attempt. */
 	ADC_client_hbri_restart_lookup(client);
@@ -2003,11 +2031,13 @@ static void ADC_client_on_connected(struct ADC_client* client)
 		net_con_update(client->con, NET_EVENT_READ | NET_EVENT_WRITE);
 		client->callback(client, ADC_CLIENT_SSL_HANDSHAKE, 0);
 		ADC_client_set_state(client, ps_conn_ssl);
-		net_con_ssl_handshake(client->con, net_con_ssl_mode_client, g_adc_client->ctx);
+		if (net_con_ssl_handshake(client->con, net_con_ssl_mode_client, g_adc_client->ctx) < 0)
+			ADC_client_on_disconnected(client);
 	}
 	else
-	ADC_client_send_handshake(client);
-	
+	{
+		ADC_client_send_handshake(client);
+	}
 }
 
 /**
@@ -2090,6 +2120,7 @@ static void ADC_client_on_disconnected(struct ADC_client* client)
 static void ADC_client_on_login(struct ADC_client* client)
 {
 	ADC_TRACE;
+	net_con_clear_timeout(client->con);
 	ADC_client_set_state(client, ps_normal);
 	client->callback(client, ADC_CLIENT_LOGGED_IN, 0);
 }

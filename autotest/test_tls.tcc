@@ -370,6 +370,52 @@ done:
 });
 
 /*
+ * A peer that takes the connection and then says nothing. The handshake waits
+ * for it to speak, so the loop must sleep: watching for the socket to become
+ * writable, which it always is, ran it flat out until the timeout.
+ */
+static int tls_silent_peer_wakeups(enum net_con_ssl_mode mode)
+{
+	struct ssl_context_handle* ctx = net_ssl_context_create("1.2", TLS_CIPHERS, "");
+	struct net_connection* con = net_con_create();
+	struct tls_ep ep;
+	int fds[2];
+	int wakeups = 0;
+
+	memset(&ep, 0, sizeof(ep));
+	if (!ctx || socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+		return -1;
+	net_set_nonblocking(fds[0], 1);
+	net_con_initialize(con, fds[0], tls_hs_cb, &ep, NET_EVENT_READ | NET_EVENT_WRITE);
+	net_con_set_timeout(con, 1);
+	if (net_con_ssl_handshake(con, mode, ctx) != 0)
+		return -1;
+	/* What an owner asks for meanwhile must not change what is waited for. */
+	net_con_update(con, NET_EVENT_READ | NET_EVENT_WRITE);
+
+	while (!ep.error && !ep.connected && wakeups < 100000)
+	{
+		net_backend_process();
+		wakeups++;
+	}
+	net_con_close(con);
+	close(fds[1]);
+	net_ssl_context_destroy(ctx);
+	return ep.error ? wakeups : -1;
+}
+
+/* Other files' timers may wake the loop too, but only a few times a second. */
+EXO_TEST(tls_silent_server_does_not_spin, {
+	int wakeups = tls_silent_peer_wakeups(net_con_ssl_mode_client);
+	return wakeups > 0 && wakeups < 50;
+});
+
+EXO_TEST(tls_silent_client_does_not_spin, {
+	int wakeups = tls_silent_peer_wakeups(net_con_ssl_mode_server);
+	return wakeups > 0 && wakeups < 50;
+});
+
+/*
  * The peer accessor over a real handshake: the client must fingerprint the
  * server's certificate to exactly the keyprint the server's own context
  * advertises, since that is the whole basis of pinning "?kp=" from a hub URL.
