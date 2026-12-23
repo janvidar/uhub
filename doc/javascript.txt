@@ -190,8 +190,8 @@ Safety model
   - Each callback runs under a wall-clock watchdog (time_limit). A script stuck
     in a loop is interrupted rather than wedging the single-threaded hub.
   - The engine has memory and stack caps (memory_limit, stack_limit).
-  - Script files are subject to the same integrity check as .so plugins: the hub
-    refuses to load one that is group- or world-writable, or not a regular file.
+  - The hub refuses to load a script that is group- or world-writable, or not a
+    regular file. (For .so plugins it also checks the owner and the directory.)
   - Handlers run inline on the reactor thread and must return promptly; there is
     no async/await on the hot path.
 

@@ -132,10 +132,10 @@ Give yourself an operator account, or nobody can administer the hub:
 
 ```sh
 sudo -u uhub uhub-passwd /var/lib/uhub/users.db create   # only needed once
-sudo -u uhub uhub-passwd /var/lib/uhub/users.db add <nick> <password> admin
+sudo -u uhub uhub-passwd /var/lib/uhub/users.db add <nick> - admin
 ```
 
-Run it as the user the hub runs as (`uhub` here). The hub does not start if the
+It asks for the password. Run it as the user the hub runs as (`uhub` here). The hub does not start if the
 database exists but it cannot open it.
 
 Then connect an ADC client to `adcs://localhost:1511` (use the prefix and the

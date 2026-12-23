@@ -13,13 +13,13 @@ on high-end servers, or a small private hub on embedded hardware.
 .TP
 .BI \^create
 .TP
-.BI \^add " username password [credentials = user]"
+.BI \^add " username [password | \-] [credentials = user]"
 .TP
 .BI \^del " username"
 .TP
 .BI \^mod " username credentials"
 .TP
-.BI \^pass " username password"
+.BI \^pass " username [password | \-]"
 .TP
 .BI \^list
 .SH "PARAMETERS"
@@ -31,7 +31,14 @@ is a database file
 is a nickname (UTF\-8, up to 64 bytes)
 .TP
 .B 'password'
-is a password (UTF\-8, up to 64 bytes)
+is a password (UTF\-8, up to 64 bytes). Leave it out, or give
+.BR \- ,
+to be asked for it; when standard input is not a terminal, one line is read from
+it instead. A password on the command line can be seen by other users of the
+machine while the command runs, and stays in the shell's history.
+To give credentials without the password, write
+.BR \- :
+.B uhub-passwd users.db add alice \- op
 .TP
 .B 'credentials'
 is one of 'admin', 'super', 'op', 'user'

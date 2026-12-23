@@ -23,6 +23,7 @@
 #include <sqlite3.h>
 #ifndef WIN32
 #include <sys/stat.h> /* chmod(), S_IRUSR/S_IWUSR for restricting the password DB */
+#include <termios.h>
 #endif
 
 // #define DEBUG_SQL
@@ -49,10 +50,10 @@ static struct commands
 } COMMANDS[6] = {
 	{ &create, "create", "" },
 	{ &list,   "list",   "" },
-	{ &add,    "add",    "username password [credentials = user]" },
+	{ &add,    "add",    "username [password | -] [credentials = user]" },
 	{ &del,    "del",    "username" },
 	{ &mod,    "mod",    "username credentials" },
-	{ &pass,   "pass",   "username password" },
+	{ &pass,   "pass",   "username [password | -]" },
 };
 
 static void print_usage(const char* str)
@@ -147,6 +148,88 @@ static const char* validate_password(const char* password)
 	}
 
 	return password;
+}
+
+/* Read one line from stdin, without its line ending. */
+static int read_line(char* buf, size_t size)
+{
+	size_t len;
+	int c;
+
+	if (!fgets(buf, (int) size, stdin))
+		return 0;
+	len = strcspn(buf, "\r\n");
+	if (!buf[len] && len == size - 1)
+	{
+		/* Cut short. Kept one byte longer than allowed, so it is refused. */
+		while ((c = getchar()) != EOF && c != '\n') { }
+	}
+	buf[len] = '\0';
+	return 1;
+}
+
+/* Read a password from the terminal without showing it, or from whatever stdin
+   is. Unlike an argument it is not visible in the process list, nor kept in the
+   history of the shell. */
+static const char* read_password(void)
+{
+	static char password[MAX_PASS_LEN + 3];
+	char again[MAX_PASS_LEN + 3];
+	int ok;
+#ifdef WIN32
+	HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+	DWORD saved;
+	int tty = GetConsoleMode(in, &saved);
+#else
+	struct termios saved;
+	int tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &saved) == 0;
+#endif
+
+	if (!tty)
+	{
+		if (!read_line(password, sizeof(password)))
+			password[0] = '\0';
+	}
+	else
+	{
+#ifdef WIN32
+		SetConsoleMode(in, saved & ~(DWORD) ENABLE_ECHO_INPUT);
+#else
+		struct termios silent = saved;
+		silent.c_lflag &= ~(tcflag_t) ECHO;
+		tcsetattr(STDIN_FILENO, TCSAFLUSH, &silent);
+#endif
+		fprintf(stderr, "Password: ");
+		ok = read_line(password, sizeof(password));
+		fprintf(stderr, "\nAgain: ");
+		ok = ok && read_line(again, sizeof(again));
+		fprintf(stderr, "\n");
+#ifdef WIN32
+		SetConsoleMode(in, saved);
+#else
+		tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+#endif
+		if (!ok || strcmp(password, again))
+		{
+			fprintf(stderr, "The passwords do not match.\n");
+			exit(1);
+		}
+	}
+
+	if (!*password)
+	{
+		fprintf(stderr, "No password given.\n");
+		exit(1);
+	}
+	return password;
+}
+
+/* The password argument, or if it is missing or "-", one that is asked for. */
+static const char* get_password(size_t argc, const char** argv, size_t index)
+{
+	if (argc <= index || !strcmp(argv[index], "-"))
+		return validate_password(read_password());
+	return validate_password(argv[index]);
 }
 
 static void open_database()
@@ -246,12 +329,12 @@ static int add(size_t argc, const char** argv)
 	sqlite3_stmt* stmt;
 	int rc;
 
-	if (argc < 2)
-		print_usage("username password [credentials = user]");
+	if (argc < 1)
+		print_usage("username [password | -] [credentials = user]");
 
 	user = validate_username(argv[0]);
-	pass = validate_password(argv[1]);
-	cred = validate_cred(argv[2] ? argv[2] : "user");
+	cred = validate_cred(argc > 2 ? argv[2] : "user");
+	pass = get_password(argc, argv, 1);
 
 	open_database();
 
@@ -328,11 +411,11 @@ static int pass(size_t argc, const char** argv)
 	sqlite3_stmt* stmt;
 	int rc;
 
-	if (argc < 2)
-		print_usage("username password");
+	if (argc < 1)
+		print_usage("username [password | -]");
 
 	user = argv[0];
-	password = validate_password(argv[1]);
+	password = get_password(argc, argv, 1);
 
 	open_database();
 
@@ -406,16 +489,18 @@ void main_usage(const char* binary)
 			"\n"
 			"Command syntax:\n"
 			"  create\n"
-			"  add  username password [credentials = user]\n"
+			"  add  username [password | -] [credentials = user]\n"
 			"  del  username\n"
 			"  mod  username credentials\n"
-			"  pass username password\n"
+			"  pass username [password | -]\n"
 			"  list\n"
 			"\n"
 			"Parameters:\n"
 			"  'filename' is a database file\n"
 			"  'username' is a nickname (UTF-8, up to %i bytes)\n"
-			"  'password' is a password (UTF-8, up to %i bytes)\n"
+			"  'password' is a password (UTF-8, up to %i bytes). Without one, or with\n"
+			"  '-', it is asked for, or read from standard input. Other users of the\n"
+			"  computer can see one given on the command line.\n"
 			"  'credentials' is one of 'bot', 'ubot', 'opbot', 'opubot', 'admin', 'super', 'op' or 'user'\n"
 			"\n"
 		, binary, MAX_NICK_LEN, MAX_PASS_LEN);

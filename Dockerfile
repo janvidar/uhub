@@ -56,9 +56,11 @@ COPY --from=builder /stage/libs/ /libs/
 # (docker run --cap-add=NET_BIND_SERVICE ...) instead of reverting to root.
 # /seed is the seed cache directory (see the note above); the seeder creates it
 # with mode 0700 but does not create parents, so it is made here.
+# /app and /libs stay root's: a hub that could rewrite its own program or plugins
+# would keep whatever got into it.
 RUN addgroup -S uhub && adduser -S -G uhub -H -h /app uhub && \
 	mkdir -p /seed /state && \
-	chown -R uhub:uhub /app /conf /libs /seed /state
+	chown -R uhub:uhub /conf /seed /state
 
 USER uhub
 

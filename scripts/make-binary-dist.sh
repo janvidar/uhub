@@ -194,7 +194,7 @@ would rather install it somewhere permanent.
 Register an operator account first (mod_auth_sqlite is enabled by default):
 
     bin/uhub-passwd etc/users.db create
-    bin/uhub-passwd etc/users.db add <nick> <password> admin
+    bin/uhub-passwd etc/users.db add <nick> - admin      (asks for the password)
 
 Once logged in as that admin, !useradd / !userdel / !usermod / !userpass /
 !userlist (mod_users) manage the other accounts from inside the hub.

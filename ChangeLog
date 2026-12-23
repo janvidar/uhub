@@ -71,6 +71,22 @@ Incompatible changes (action required beyond replacing the binaries):
   !redirect only adcs:// (adc:// and dchub:// go; !redirect now also accepts the
   /?kp= keyprint), and an http:// reg_server_url is not announced to. A hub with
   TLS advertises only adcs://: an adc:// hub_address is upgraded.
+- A plugin is loaded only if it and its directory belong to root, the hub's user
+  or the owner of the hub's executable, and nobody else can write to either.
+- Nicks that differ only in case are one nick: "alice" cannot log in while
+  "Alice" is on, as the account database already had it.
+- A mod_auth_simple line without a password is an error that stops the hub.
+- "#" in a plugin's parameters is an ordinary character, not a comment.
+- The default tls_ciphersuite has no 3DES or static RSA key exchange any more, and
+  TLS renegotiation is off.
+- Connections per address (max_connections_per_ip) are counted per /64 on IPv6,
+  and metrics requests count too.
+- New option flood_ctl_results (default 200 per flood_ctl_interval): search
+  results over it are dropped silently. 0 turns it off.
+- uhub-seeder: a peer gets at most seed_max_upload_per_user (default 4) uploads
+  at once. A hub on a public address cannot send the seeder to private ones
+  unless seed_peer_allow_private is set. Images fetched from URLs count
+  against the quota of whoever posted them.
 - Plugin authors: hub_malloc() and the other allocators never return NULL;
   running out of memory logs a fatal line and aborts the hub. The
   MEMORY_DEBUG allocator is gone.
@@ -378,7 +394,10 @@ Packaging:
 - systemd units for uhub and uhub-seeder, installed by a -DSYSTEMD_SUPPORT=ON
   build. The hub's is Type=notify, which is what that option's sd_notify call
   is for. Both are sandboxed; the hub may write only to its state directory,
-  so a file-based mod_logging needs a LogsDirectory drop-in.
+  so a file-based mod_logging needs a LogsDirectory drop-in. With several
+  workers the master reports readiness, once all of them are up.
+- uhub-passwd asks for the password, or reads it from standard input, when it is
+  left out or given as "-".
 - Fixed SYSTEMD_SUPPORT=ON, which had not linked since uhub-seeder was added:
   libsystemd was attached to a hand-maintained list of targets rather than to
   libutils, where the sd_journal_print call actually is.

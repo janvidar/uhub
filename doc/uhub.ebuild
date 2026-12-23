@@ -127,7 +127,7 @@ pkg_postinst() {
 	elog "Credentials come from the authentication plugin, so create an"
 	elog "operator account before anything else:"
 	elog "    sudo -u uhub uhub-passwd /var/lib/uhub/users.db create"
-	elog "    sudo -u uhub uhub-passwd /var/lib/uhub/users.db add <nick> <password> admin"
+	elog "    sudo -u uhub uhub-passwd /var/lib/uhub/users.db add <nick> - admin"
 	elog "The hub does not start if it cannot open an existing database, so"
 	elog "do not create it as root."
 	elog ""

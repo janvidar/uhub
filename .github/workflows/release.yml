@@ -162,6 +162,8 @@ jobs:
           - windows-x86_64
     env:
       ZIG_VERSION: "0.17.0"
+      # From https://ziglang.org/download/index.json; change with the version.
+      ZIG_SHA256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -172,7 +174,10 @@ jobs:
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           url="https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
-          curl -fsSL "$url" | tar -xJ
+          curl -fsSL -o zig.tar.xz "$url"
+          echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
+          tar -xJf zig.tar.xz
+          rm zig.tar.xz
           echo "$PWD/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
 
       - name: Build the package

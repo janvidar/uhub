@@ -5,6 +5,10 @@ on:
     branches: [ master ]
   pull_request:
 
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
 # Cancel superseded runs on the same ref to save CI minutes.
 concurrency:
   group: ci-${{ github.ref }}
@@ -160,6 +164,8 @@ jobs:
     runs-on: windows-latest
     env:
       ZIG_VERSION: "0.17.0"
+      # From https://ziglang.org/download/index.json; change with the version.
+      ZIG_SHA256: b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -170,6 +176,7 @@ jobs:
         run: |
           $url = "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip"
           Invoke-WebRequest -Uri $url -OutFile zig.zip
+          if ((Get-FileHash zig.zip -Algorithm SHA256).Hash -ne $env:ZIG_SHA256) { throw "zig.zip: checksum mismatch" }
           Expand-Archive -Path zig.zip -DestinationPath "$HOME\zig"
           "$HOME\zig\zig-x86_64-windows-$env:ZIG_VERSION" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
