@@ -68,6 +68,12 @@ and unmounting leaves nothing behind.
     $ cat /mnt/hub/by-nick/alice/share_size
     1099511627776
 
+    # a nick that cannot be a file name as it is ("a/b"), that contains a "~",
+    # or that two users share is listed with the user's SID behind it, so a
+    # plain name is always the user with exactly that nick:
+    $ ls /mnt/hub/by-nick
+    a_b~AAAF   alice
+
     # everyone sharing nothing:
     $ for u in /mnt/hub/users/*/; do
     >     [ "$(cat "$u/share_size")" = 0 ] && cat "$u/nick"
@@ -165,7 +171,7 @@ its own (transfer_port) and says so in its INF.
 5. What is verified, and what is not
 ------------------------------------
 
-A file small enough to hold -- up to max_file_size, 1 GiB by default -- is
+A file small enough to hold -- up to max_file_size, 256 MiB by default -- is
 downloaded in one piece, hashed, and kept only if it hashes to the name it was
 asked for. Content that does not is discarded before any reader sees a byte of
 it. That is what makes by-tth trustworthy: the name *is* the checksum.

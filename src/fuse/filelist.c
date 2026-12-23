@@ -18,6 +18,7 @@
  */
 
 #include "fuse/filelist.h"
+#include "fuse/nodes.h"
 #include "util/log.h"
 #include "util/memory.h"
 #include "util/misc.h"
@@ -62,6 +63,7 @@ int fs_filelist_safe_name(const char* name, char* buf, size_t size)
 	}
 
 	buf[n] = '\0';
+	fs_clean_text(buf, n, '_');
 
 	if (n == 0 || strcmp(buf, ".") == 0 || strcmp(buf, "..") == 0)
 		return 0;

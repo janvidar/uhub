@@ -246,12 +246,23 @@ static struct fs_peer_files* files_find(struct fs_transfer* t, const char* cid)
 	return NULL;
 }
 
-/** A free slot, or the least recently fetched one, whose list is dropped. */
-static struct fs_peer_files* files_slot(struct fs_transfer* t)
+/**
+ * The slot this peer's previous list is in, a free one, or the least recently
+ * fetched one. Whatever list it held is dropped.
+ */
+static struct fs_peer_files* files_slot(struct fs_transfer* t, const char* cid)
 {
-	struct fs_peer_files* oldest = &t->files[0];
+	struct fs_peer_files* oldest = files_find(t, cid);
 	size_t n;
 
+	if (oldest)
+	{
+		fs_filelist_destroy(oldest->list);
+		memset(oldest, 0, sizeof(*oldest));
+		return oldest;
+	}
+
+	oldest = &t->files[0];
 	for (n = 0; n < FS_MAX_FILELISTS; n++)
 	{
 		if (!t->files[n].list)
@@ -353,8 +364,6 @@ static int files_adopt(struct fs_transfer* t, const char* cid, const char* tth, 
 		return 0;
 	}
 
-	slot = files_slot(t);
-
 	/* A CID is exactly MAX_CID_LEN characters wherever it comes from, and the
 	   caller only ever passes one; anything else is not a peer we could have
 	   asked. */
@@ -364,6 +373,7 @@ static int files_adopt(struct fs_transfer* t, const char* cid, const char* tth, 
 		return 0;
 	}
 
+	slot = files_slot(t, cid);
 	memcpy(slot->cid, cid, MAX_CID_LEN + 1);
 	slot->list = list;
 	slot->fetched = time(NULL);
@@ -728,6 +738,12 @@ struct fs_transfer* fs_transfer_create(struct fs_session* session, const struct 
 	cache_cfg.dir = cache_dir;
 	cache_cfg.max_bytes = (uint64_t) config->cache_size * 1024 * 1024;
 	cache_cfg.max_file_size = (uint64_t) config->max_file_size * 1024 * 1024;
+	if (cache_cfg.max_file_size > cache_cfg.max_bytes)
+	{
+		/* Such a file can never be stored; stream it instead. */
+		LOG_WARN("fuse: max_file_size is larger than cache_size; using %d MiB for both.", config->cache_size);
+		cache_cfg.max_file_size = cache_cfg.max_bytes;
+	}
 	cache_cfg.max_entries = (size_t) config->max_entries;
 	cache_cfg.entry_ttl = 0;                /* Evict by size, not by age. */
 	cache_cfg.max_concurrent_ingest = 4;

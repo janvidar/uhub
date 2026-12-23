@@ -18,6 +18,7 @@
  */
 
 #include "fuse/chatlog.h"
+#include "fuse/nodes.h"
 #include "util/memory.h"
 
 struct fs_chatlog* fs_chatlog_create(size_t capacity)
@@ -106,24 +107,24 @@ void fs_chatlog_append(struct fs_chatlog* log, const char* data, size_t len)
 
 void fs_chatlog_append_line(struct fs_chatlog* log, const char* line)
 {
-	size_t start = 0;
+	char* copy;
+	size_t len;
 	size_t n;
 
 	if (!log || !line)
 		return;
 
-	for (n = 0; line[n]; n++)
-	{
-		if (line[n] != '\n' && line[n] != '\r')
-			continue;
+	copy = hub_strdup(line);
+	len = strlen(copy);
 
-		fs_chatlog_append(log, &line[start], n - start);
-		fs_chatlog_append(log, " ", 1);
-		start = n + 1;
-	}
+	for (n = 0; n < len; n++)
+		if (copy[n] == '\n' || copy[n] == '\r')
+			copy[n] = ' ';
 
-	fs_chatlog_append(log, &line[start], n - start);
+	fs_clean_text(copy, len, '?');
+	fs_chatlog_append(log, copy, len);
 	fs_chatlog_append(log, "\n", 1);
+	hub_free(copy);
 }
 
 size_t fs_chatlog_read(const struct fs_chatlog* log, uint64_t offset, char* buf, size_t len)

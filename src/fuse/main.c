@@ -27,6 +27,8 @@
 #include "util/threads.h"
 #include "version.h"
 
+#include <sys/stat.h>
+
 /*
  * uhub-fuse: an ADC hub, mounted.
  *
@@ -134,6 +136,12 @@ int main(int argc, char** argv)
 	fuse_opt_insert_arg(&args, 1, "-o");
 	fuse_opt_insert_arg(&args, 2, "max_idle_threads=10");
 
+	/* Have the kernel enforce the file modes. Without it they are decoration,
+	   and with allow_other any local user could read the private messages and
+	   post in this user's name. */
+	fuse_opt_insert_arg(&args, 1, "-o");
+	fuse_opt_insert_arg(&args, 2, "default_permissions");
+
 	if (fuse_parse_cmdline(&args, &opts) != 0)
 		return 1;
 
@@ -218,6 +226,10 @@ int main(int argc, char** argv)
 	 */
 	if (fuse_daemonize(opts.foreground) != 0)
 		goto cleanup;
+
+	/* The log, the cache and its index say what this user reads and with whom
+	   they talk, so nothing written from here on is for anybody else. */
+	umask(077);
 
 	/*
 	 * In the foreground, say what is happening: a mount that is fetching a

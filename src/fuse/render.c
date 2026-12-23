@@ -49,7 +49,10 @@ static void put_mem(struct render_buf* out, const char* data, size_t len)
 		return;
 	}
 
+	/* All of it was written by somebody else, and will be printed on a
+	   terminal by cat. */
 	memcpy(&out->data[out->len], data, len);
+	fs_clean_text(&out->data[out->len], len, '?');
 	out->len += len;
 }
 

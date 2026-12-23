@@ -275,3 +275,68 @@ EXO_TEST(fuse_roster_destroy_null, {
 	fs_roster_destroy(NULL);
 	return 1;
 });
+
+/* -- names in by-nick/ --------------------------------------------------- */
+
+struct name_find { const char* name; sid_t sid; int count; };
+
+static int find_name(void* ptr, const char* name, struct fs_roster_user* user)
+{
+	struct name_find* f = (struct name_find*) ptr;
+	if (!strcmp(name, f->name))
+	{
+		f->sid = user->sid;
+		f->count++;
+	}
+	return 0;
+}
+
+/* The SID of the only user listed as name, 0 if there is none or several. */
+static sid_t listed_as(const char* name)
+{
+	struct name_find f;
+	f.name = name;
+	f.sid = 0;
+	f.count = 0;
+	fs_roster_walk_names(roster, find_name, &f);
+	return f.count == 1 ? f.sid : 0;
+}
+
+/* The impostor's CID sorts first, which used to give it the plain name. */
+EXO_TEST(fuse_roster_name_not_taken_by_sanitised_nick, {
+	return r_fresh() && feed("BINF AAAB ID" CID_A " NIa/b\n", 1) == FS_ROSTER_ADDED
+		&& feed("BINF AAAC ID" CID_B " NIa_b\n", 2) == FS_ROSTER_ADDED
+		&& listed_as("a_b") == 2 && listed_as("a_b~AAAB") == 1;
+});
+
+/* Nor can a nick be chosen that looks like a name with a SID behind it. */
+EXO_TEST(fuse_roster_name_with_tilde, {
+	return r_fresh() && feed("BINF AAAB ID" CID_A " NIx~AAAC\n", 1) == FS_ROSTER_ADDED
+		&& feed("BINF AAAC ID" CID_B " NIx/\n", 2) == FS_ROSTER_ADDED
+		&& listed_as("x~AAAC") == 0 && listed_as("x~AAAC~AAAB") == 1 && listed_as("x_~AAAC") == 2;
+});
+
+/* Two users with the same nick: neither is the plain one. */
+EXO_TEST(fuse_roster_name_shared, {
+	return r_fresh() && feed("BINF AAAB ID" CID_A " NIbob\n", 1) == FS_ROSTER_ADDED
+		&& feed("BINF AAAC ID" CID_B " NIbob\n", 2) == FS_ROSTER_ADDED
+		&& listed_as("bob") == 0 && listed_as("bob~AAAB") == 1 && listed_as("bob~AAAC") == 2;
+});
+
+/* An INF only grows as long as one a client could have sent. */
+EXO_TEST(fuse_roster_inf_growth_bounded, {
+	char line[1100];
+	char fill[1001];
+	int i;
+	int refused = 0;
+	if (!r_alice())
+		return 0;
+	memset(fill, 'x', 1000);
+	fill[1000] = '\0';
+	for (i = 0; i < 20; i++)
+	{
+		snprintf(line, sizeof(line), "BINF AAAB X%c%s\n", 'A' + i, fill);
+		refused += feed(line, 5) == FS_ROSTER_REJECTED;
+	}
+	return refused >= 15 && fs_roster_by_sid(roster, 1)->inf->length <= 4096;
+});

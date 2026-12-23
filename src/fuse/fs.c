@@ -332,12 +332,12 @@ static int run_getattr(void* ptr, struct fs_task* task)
 		/* A stream, so the size is how much has ever been said -- which is
 		   what makes `tail -f` able to follow it. */
 		case FS_NODE_CHAT_MAIN:
-			stat_file(op->st, session->mounted, 0644,
+			stat_file(op->st, session->mounted, 0600,
 			          (off_t) fs_chatlog_size(session->chat_main));
 			return 0;
 
 		case FS_NODE_CHAT_PRIVATE:
-			stat_file(op->st, session->mounted, 0444,
+			stat_file(op->st, session->mounted, 0400,
 			          (off_t) fs_chatlog_size(session->chat_private));
 			return 0;
 

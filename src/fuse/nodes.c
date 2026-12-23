@@ -93,6 +93,27 @@ int fs_is_base32_hash(const char* name)
 	return name[MAX_CID_LEN] == '\0';
 }
 
+void fs_clean_text(char* text, size_t len, char replacement)
+{
+	size_t n;
+
+	for (n = 0; n < len; n++)
+	{
+		unsigned char c = (unsigned char) text[n];
+
+		if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f)
+		{
+			text[n] = replacement;
+		}
+		else if (c == 0xc2 && n + 1 < len && ((unsigned char) text[n + 1] & 0xe0) == 0x80)
+		{
+			/* U+0080 to U+009F: the C1 controls, CSI among them. */
+			text[n++] = replacement;
+			text[n] = replacement;
+		}
+	}
+}
+
 size_t fs_sanitize_nick(const char* nick, char* buf, size_t size)
 {
 	size_t n = 0;
@@ -116,6 +137,7 @@ size_t fs_sanitize_nick(const char* nick, char* buf, size_t size)
 		}
 	}
 	buf[n] = '\0';
+	fs_clean_text(buf, n, '_');
 
 	/* "" cannot be a name at all, and "." and ".." already mean something. */
 	if (n == 0 || strcmp(buf, ".") == 0 || strcmp(buf, "..") == 0)

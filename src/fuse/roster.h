@@ -115,6 +115,12 @@ extern struct fs_roster_user* fs_roster_next(struct fs_roster* roster);
  */
 extern struct fs_roster_user* fs_roster_by_nick(struct fs_roster* roster, const char* nick);
 
+/**
+ * Users held at once. The hub decides how many there are and could invent one
+ * for every SID; those past this are not listed.
+ */
+#define FS_ROSTER_MAX 32768
+
 /** Room for a by-nick name: a nick, and the "~SID" a collision adds. */
 #define FS_DISPLAY_NAME_MAX (MAX_NICK_LEN + 8)
 
@@ -129,9 +135,9 @@ typedef int (*fs_name_cb)(void* ptr, const char* name, struct fs_roster_user* us
  *
  * The name is the user's nick with the bytes a filename cannot hold replaced
  * (see fs_sanitize_nick). Nicks are unique on a hub but their sanitised forms
- * need not be -- "a/b" and "a_b" collapse onto one name -- so a name already
- * taken by an earlier user gets "~<sid>" appended, which is unique by
- * construction.
+ * need not be -- "a/b" and "a_b" collapse onto one name -- so every name that is
+ * not exactly the nick, that contains a '~', or that two users share gets
+ * "~<sid>" appended. A plain name is therefore always the user of that nick.
  *
  * Listing the directory and resolving one name in it are the same walk, so
  * both go through here: a lookup that generated names by a different rule

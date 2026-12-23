@@ -126,10 +126,11 @@ void fs_roster_destroy(struct fs_roster* roster)
  */
 static int merge_inf(struct fs_roster_user* user, struct adc_message* update)
 {
-	struct adc_message* merged = adc_msg_copy(user->inf);
+	struct adc_message* merged;
 	char* argument;
 	size_t n = 0;
 
+	merged = adc_msg_copy(user->inf);
 	if (!merged)
 		return 0;
 
@@ -144,6 +145,14 @@ static int merge_inf(struct fs_roster_user* user, struct adc_message* update)
 
 		hub_free(argument);
 		argument = adc_msg_get_argument(update, n++);
+	}
+
+	/* No client can send an INF longer than one command, so a longer one was
+	   pieced together by the hub to use up memory. */
+	if (merged->length > MAX_ADC_CMD_LEN)
+	{
+		adc_msg_free(merged);
+		return 0;
 	}
 
 	adc_msg_free(user->inf);
@@ -162,6 +171,9 @@ enum fs_roster_result fs_roster_update(struct fs_roster* roster, struct adc_mess
 	user = fs_roster_by_sid(roster, binf->source);
 	if (user)
 		return merge_inf(user, binf) ? FS_ROSTER_UPDATED : FS_ROSTER_REJECTED;
+
+	if (fs_roster_size(roster) >= FS_ROSTER_MAX)
+		return FS_ROSTER_REJECTED;
 
 	/* A first INF without an ID is either a hub that does not relay one or a
 	   user the mount cannot name. Either way there is no path to put them at. */
@@ -309,10 +321,37 @@ size_t fs_roster_nick(const struct fs_roster_user* user, char* buf, size_t size)
 	return len;
 }
 
+/** A nick, and whose it is. */
 struct name_entry
 {
-	char name[FS_DISPLAY_NAME_MAX];
+	char nick[MAX_NICK_LEN + 1];
+	const struct fs_roster_user* user;
+	int shared;    /** Somebody else has exactly the same nick. */
 };
+
+static int cmp_name_entry(const void* a, const void* b)
+{
+	return strcmp(((const struct name_entry*) a)->nick, ((const struct name_entry*) b)->nick);
+}
+
+/**
+ * The name of one user in by-nick/.
+ *
+ * A nick stands for itself only if it is a file name as it is, contains no '~',
+ * and nobody else has it. In every other case "~<sid>" is appended, so that no
+ * nick can be chosen that takes the place of somebody else's: "a/b" does not
+ * become the "a_b" that another user is really called.
+ */
+static void display_name(const struct name_entry* entry, char* buf, size_t size)
+{
+	size_t len;
+
+	fs_sanitize_nick(entry->nick, buf, MAX_NICK_LEN + 1);
+	len = strlen(buf);
+
+	if (entry->shared || len >= MAX_NICK_LEN || strchr(entry->nick, '~') || strcmp(buf, entry->nick) != 0)
+		snprintf(&buf[len], size - len, "~%s", sid_to_string(entry->user->sid));
+}
 
 /**
  * Finish a walk that stopped early.
@@ -332,56 +371,45 @@ static void roster_finish_walk(struct fs_roster* roster)
 int fs_roster_walk_names(struct fs_roster* roster, fs_name_cb cb, void* ptr)
 {
 	struct fs_roster_user* user;
-	struct name_entry* seen;
+	struct name_entry* names;
 	size_t count;
-	size_t used = 0;
+	size_t n = 0;
 	int stopped = 0;
 
 	if (!roster || !cb)
 		return 0;
 
-	/* The names handed out so far, to spot a collision. A hub where this array
-	   is large is a hub where the walk itself is the expensive part; readdir is
-	   not a hot path, and losing the allocation only costs the "~<sid>" that
-	   would have told two identical names apart. */
 	count = fs_roster_size(roster);
-	seen = count ? (struct name_entry*) hub_malloc(count * sizeof(struct name_entry)) : NULL;
+	if (!count)
+		return 0;
+
+	names = (struct name_entry*) hub_malloc_zero(count * sizeof(struct name_entry));
 
 	for (user = fs_roster_first(roster); user; user = fs_roster_next(roster))
 	{
-		char nick[MAX_NICK_LEN + 1];
+		if (n == count)
+			continue; /* Cannot happen; the walk still has to run to its end. */
+
+		fs_roster_nick(user, names[n].nick, sizeof(names[n].nick));
+		names[n++].user = user;
+	}
+	count = n;
+
+	qsort(names, count, sizeof(struct name_entry), cmp_name_entry);
+
+	for (n = 1; n < count; n++)
+		if (strcmp(names[n - 1].nick, names[n].nick) == 0)
+			names[n - 1].shared = names[n].shared = 1;
+
+	for (n = 0; n < count && !stopped; n++)
+	{
 		char name[FS_DISPLAY_NAME_MAX];
 
-		fs_roster_nick(user, nick, sizeof(nick));
-		fs_sanitize_nick(nick, name, MAX_NICK_LEN + 1);
-
-		if (seen && used < count)
-		{
-			size_t n;
-
-			for (n = 0; n < used; n++)
-			{
-				if (strcmp(seen[n].name, name) == 0)
-				{
-					size_t len = strlen(name);
-					snprintf(&name[len], sizeof(name) - len, "~%s", sid_to_string(user->sid));
-					break;
-				}
-			}
-
-			memcpy(seen[used].name, name, sizeof(name));
-			used++;
-		}
-
-		if (cb(ptr, name, user))
-		{
-			stopped = 1;
-			roster_finish_walk(roster);
-			break;
-		}
+		display_name(&names[n], name, sizeof(name));
+		stopped = cb(ptr, name, (struct fs_roster_user*) names[n].user) != 0;
 	}
 
-	hub_free(seen);
+	hub_free(names);
 	return stopped;
 }
 

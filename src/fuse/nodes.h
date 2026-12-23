@@ -152,13 +152,20 @@ extern int fs_node_resolve(const char* path, struct fs_node* out);
 extern int fs_is_base32_hash(const char* name);
 
 /**
+ * Replace the control characters in @p text, in place: C0 except newline and
+ * tab, DEL, and C1 (U+0080 to U+009F, two bytes each). A terminal acts on them,
+ * and all of this text was written by somebody else. The length is unchanged.
+ */
+extern void fs_clean_text(char* text, size_t len, char replacement);
+
+/**
  * Turn a nick into a name usable in by-nick/.
  *
  * A nick is user text and arrives with none of a filename's restrictions: it
  * may contain a slash, may be "." or "..", and may collide with another user's.
  * Offending bytes become '_', and a name that would still be unusable falls
  * back to "user". Collisions are not resolved here -- the caller appends the
- * SID, which is unique per session, when it finds one.
+ * SID, which is unique per session, to any name that is not the nick itself.
  *
  * @return the number of bytes written, excluding the NUL, or 0 if @p size is 0.
  */

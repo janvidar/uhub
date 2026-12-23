@@ -67,7 +67,7 @@ static const struct fs_cfg_key fs_config_keys[] = {
 	STR_KEY("tls_private_key",    tls_private_key,    0, NULL,        NULL),
 	STR_KEY("tls_version",        tls_version,        0, "1.2",       "1.2,1.3"),
 	STR_KEY("tls_ciphersuite",    tls_ciphersuite,    0,
-		"ECDH+AESGCM:DH+AESGCM:ECDH+AES256:DH+AES256:ECDH+AES128:DH+AES:ECDH+3DES:DH+3DES:RSA+AESGCM:RSA+AES:RSA+3DES:!aNULL:!MD5:!DSS", NULL),
+		"ECDH+AESGCM:DH+AESGCM:ECDH+AES256:DH+AES256:ECDH+AES128:DH+AES:!aNULL:!MD5:!DSS", NULL),
 	STR_KEY("tls_ciphersuites",   tls_ciphersuites,   0,
 		"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256", NULL),
 
@@ -76,7 +76,7 @@ static const struct fs_cfg_key fs_config_keys[] = {
 
 	STR_KEY("cache_dir",          cache_dir,          0, NULL,        NULL),
 	INT_KEY("cache_size",         cache_size,         512,  1,    1048576),
-	INT_KEY("max_file_size",      max_file_size,      1024, 1,    1048576),
+	INT_KEY("max_file_size",      max_file_size,      256,  1,    1048576),
 	INT_KEY("max_entries",        max_entries,        4096, 1,    1000000),
 
 	{ NULL, FS_CFG_STR, 0, 0, NULL, 0, 0, 0, NULL }
@@ -117,6 +117,30 @@ int fs_config_default_cache_dir(char* buf, size_t size)
 		return 0;
 
 	return (len > 0 && (size_t) len < size);
+}
+
+int fs_config_make_dir(const char* path)
+{
+	char buf[512];
+	char* p;
+
+	if (!path || !*path || strlen(path) >= sizeof(buf))
+		return 0;
+
+	uhub_strlcpy(buf, path, sizeof(buf));
+
+	for (p = buf + 1; *p; p++)
+	{
+		if (*p != '/')
+			continue;
+
+		*p = '\0';
+		if (mkdir(buf, 0700) != 0 && errno != EEXIST)
+			return 0;
+		*p = '/';
+	}
+
+	return mkdir(buf, 0700) == 0 || errno == EEXIST;
 }
 
 void fs_config_defaults(struct fs_config* cfg)

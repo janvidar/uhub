@@ -137,6 +137,12 @@ Mount options, passed to libfuse \-\-
 .BR allow_other
 and the rest. See
 .BR mount.fuse3 (8).
+.B default_permissions
+is always set, so that with
+.B allow_other
+other users can read the public files but not
+.BR chat/ ,
+nor send anything.
 .TP
 .BR \-h ", " \-\-help
 The options above, followed by libfuse's own.

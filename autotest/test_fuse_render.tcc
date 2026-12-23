@@ -197,3 +197,18 @@ EXO_TEST(fuse_render_timestamp_short_buffer, {
 	char small[4];
 	return fs_render_timestamp(0, small, sizeof(small)) == 0;
 });
+
+EXO_TEST(fuse_render_no_terminal_controls, {
+	const char* line = "BINF AAAB ID" CID_A " NIx DEa\xc2\x9b" "2Jb\n";
+	struct adc_message* msg = adc_msg_parse(line, strlen(line));
+	int ok;
+	if (!msg)
+		return 0;
+	ctx_user();
+	ctx.inf = msg;
+	ok = render_is("/users/" CID_A "/description", "a??2Jb\n")
+		&& render_is("/users/" CID_A "/inf", "BINF AAAB ID" CID_A " NIx DEa??2Jb\n");
+	ctx.inf = NULL;
+	adc_msg_free(msg);
+	return ok;
+});

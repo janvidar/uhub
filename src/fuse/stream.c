@@ -214,6 +214,10 @@ static int stream_request(struct fs_stream* stream, uint64_t offset, size_t len)
 	if (result < 0)
 		return result;
 
+	/* What arrives now is written over the window, so what it held is gone from
+	   here on -- also if the request is given up half way. */
+	stream->have_start = stream->have_end = 0;
+
 	stream->want_start = offset;
 	stream->want_end = end;
 	stream->got = 0;

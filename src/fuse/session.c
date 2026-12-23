@@ -667,6 +667,10 @@ static void session_fix_identity(struct fs_session* session, const char* dir)
 	if (!dir || !*dir)
 		return;
 
+	/* On the first run the cache, which would create this, is not open yet. */
+	if (!fs_config_make_dir(dir))
+		LOG_WARN("fuse: unable to create %s: %s", dir, strerror(errno));
+
 	snprintf(path, sizeof(path), "%s/identity", dir);
 	memset(pid, 0, sizeof(pid));
 
@@ -713,6 +717,11 @@ static void session_fix_identity(struct fs_session* session, const char* dir)
 			{
 				close(fd);
 			}
+		}
+		else
+		{
+			LOG_WARN("fuse: unable to save the identity in %s: %s; this mount gets a new CID next time.",
+				path, strerror(errno));
 		}
 	}
 

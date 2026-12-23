@@ -145,3 +145,15 @@ EXO_TEST(fuse_nick_truncates, {
 EXO_TEST(fuse_nick_zero_size, {
 	return fs_sanitize_nick("alice", nick, 0) == 0;
 });
+
+/* C1 controls are two bytes in UTF-8, and a terminal obeys them: U+009B is the
+   same as ESC [. */
+EXO_TEST(fuse_nick_c1_control, {
+	fs_sanitize_nick("a\xc2\x9b" "31mb", nick, sizeof(nick));
+	return strcmp(nick, "a__31mb") == 0;
+});
+EXO_TEST(fuse_clean_text, {
+	char text[] = "a\x1b[2J\xc2\x85\xc2\xa0\xc3\x85\n\tz\x7f";
+	fs_clean_text(text, strlen(text), '?');
+	return strcmp(text, "a?[2J??\xc2\xa0\xc3\x85\n\tz?") == 0;
+});

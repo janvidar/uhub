@@ -180,3 +180,10 @@ EXO_TEST(fuse_chatlog_destroy_test, {
 	fs_chatlog_destroy(fs_chatlog_create(8));
 	return 1;
 });
+
+EXO_TEST(fuse_chatlog_no_terminal_controls, {
+	if (!cl_new(256))
+		return 0;
+	fs_chatlog_append_line(log, "<x> a\xc2\x9b" "2Jb\nc");
+	return strcmp(read_at(0, sizeof(buf) - 1), "<x> a??2Jb c\n") == 0;
+});

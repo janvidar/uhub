@@ -95,6 +95,9 @@ struct fs_config
  */
 extern int fs_config_default_cache_dir(char* buf, size_t size);
 
+/** Create @p path and any missing parents, for the owner only. @return 1 if it exists now. */
+extern int fs_config_make_dir(const char* path);
+
 /** Zero it and apply the defaults. */
 extern void fs_config_defaults(struct fs_config* cfg);
 

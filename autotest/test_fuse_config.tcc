@@ -1,6 +1,7 @@
 #include "system.h"
 #include "util/memory.h"
 #include "fuse/config.h"
+#include <sys/stat.h>
 
 static struct fs_config cfg;
 
@@ -257,3 +258,23 @@ EXO_TEST(fuse_config_read_null_file, {
 EXO_TEST(fuse_config_read_null_cfg, { reset_config(); return fs_config_read(config_path(), NULL) == 0; });
 
 
+
+/* Storing a file as large as the cache would throw out everything else. */
+EXO_TEST(fuse_config_default_file_fits_cache, { reset_config(); return cfg.max_file_size * 2 <= cfg.cache_size; });
+
+/* The parents too, and only for the owner. */
+EXO_TEST(fuse_config_make_dir, {
+	char dir[300];
+	char sub[320];
+	struct stat st;
+	int ok;
+	snprintf(dir, sizeof(dir), "test_fuse_dir.%d", (int) getpid());
+	snprintf(sub, sizeof(sub), "%s/a/b", dir);
+	ok = fs_config_make_dir(sub) && fs_config_make_dir(sub)
+		&& stat(sub, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 077) == 0;
+	rmdir(sub);
+	snprintf(sub, sizeof(sub), "%s/a", dir);
+	rmdir(sub);
+	rmdir(dir);
+	return ok;
+});
