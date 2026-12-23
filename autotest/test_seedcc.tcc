@@ -2702,6 +2702,19 @@ EXO_TEST(seedcc_no_ingest_left_running, {
 
 /* --- one peer among others ------------------------------------------------ */
 
+/* Take that many connections the seeder has dialled, and hang up on them. */
+static void scc_drop_dials(int count)
+{
+	int i;
+	while (count-- && scc_accept_dial())
+	{
+		close(scc_fd);
+		scc_fd = -1;
+	}
+	for (i = 0; i < 100 && seed_cc_active_uploads() > 0; i++)
+		net_backend_process();
+}
+
 /* Of four slots, one peer gets two: the third dial is refused, and one for
    somebody else is not. */
 EXO_TEST(seedcc_upload_slots_per_user, {
@@ -2719,11 +2732,7 @@ EXO_TEST(seedcc_upload_slots_per_user, {
 		&& seed_cc_connect_to_peer(&scc_policy, &scc_peer, "ADC/1.0", scc_listen_port, "t3") == 0
 		&& seed_cc_connect_to_peer(&scc_policy, &other, "ADC/1.0", scc_listen_port, "t4") == 1;
 	scc_policy.max_upload_per_user = 0;
-	while (seed_cc_active_uploads() > 0 && scc_accept_dial())
-	{
-		close(scc_fd);
-		scc_fd = -1;
-	}
+	scc_drop_dials(3);
 	scc_close_connection();
 	return ok && seed_cc_active_uploads() == 0;
 });
@@ -2758,4 +2767,163 @@ EXO_TEST(seedcc_quota_counts_pending_bytes, {
 		&& seed_cc_quota_allow_pending(&scc_policy, SCC_TTH, 4096, 5, time(NULL)) == 1;
 	scc_reset();
 	return ok;
+});
+
+/* --- leaf hashes and everybody else --------------------------------------- */
+
+#define SCC_LEAF_SIZE (900 * 1024)
+
+/* Put SCC_LEAF_SIZE bytes in the cache; the caller frees the data. */
+static uint8_t* scc_store_large(unsigned seed, char out_tth[SEED_TTH_STR_LEN + 1])
+{
+	struct seed_ingest_request req;
+	struct seed_ingest* job;
+	enum seed_error err = SEED_OK;
+	uint8_t* data = (uint8_t*) hub_malloc(SCC_LEAF_SIZE);
+	scc_make_png(data, SCC_LEAF_SIZE, seed);
+	scc_tth_of(data, SCC_LEAF_SIZE, out_tth);
+	memset(&req, 0, sizeof(req));
+	req.announced_size = SCC_LEAF_SIZE;
+	job = seed_ingest_begin(scc_cache, &req, &err);
+	if (!job || seed_ingest_write(job, data, SCC_LEAF_SIZE) != 0 || !seed_ingest_finish(job, NULL, &err))
+	{
+		hub_free(data);
+		return NULL;
+	}
+	return data;
+}
+
+/* Hashing is done in turns, on an upload slot that is given back, and requests
+   sent behind it are answered in order. */
+EXO_TEST(seedcc_tthl_hashes_in_turns, {
+	char big[SEED_TTH_STR_LEN + 1];
+	char line[512];
+	uint8_t* data;
+	int turns = 0;
+	int ok;
+	scc_reset();
+	data = scc_store_large(71, big);
+	if (!data || !scc_ready_connection()) return 0;
+	snprintf(line, sizeof(line), "CGET tthl TTH/%s 0 24\nCGFI file TTH/%s\n", big, big);
+	ok = scc_send(line);
+	while (seed_cc_active_uploads() == 0 && turns++ < 50)
+		net_backend_process();
+	for (turns = 0; seed_cc_active_uploads() == 1 && turns < 1000; turns++)
+		net_backend_process();
+	ok = ok && turns >= 3 && turns < 1000 && scc_read_line(line, sizeof(line))
+		&& !strncmp(line, "CSND tthl ", 10) && scc_fill(24);
+	if (ok)
+		scc_consume(24);
+	ok = ok && scc_read_line(line, sizeof(line)) && !strncmp(line, "CRES ", 5);
+	scc_close_connection();
+	seed_cache_remove(scc_cache, big, "test");
+	hub_free(data);
+	return ok && seed_cc_active_uploads() == 0;
+});
+
+/* The second time nothing is read: the file on disk may as well be gone. */
+EXO_TEST(seedcc_tthl_leaves_remembered, {
+	char big[SEED_TTH_STR_LEN + 1];
+	char path[256];
+	uint8_t* data;
+	size_t count;
+	int ok;
+	scc_reset();
+	data = scc_store_large(72, big);
+	if (!data) return 0;
+	count = tth_leaf_count(SCC_LEAF_SIZE);
+	ok = scc_ready_connection() && scc_check_tthl(big, data, SCC_LEAF_SIZE, count);
+	snprintf(path, sizeof(path), SCC_DIR "/data/%c%c/%c%c/%s.bin", big[0], big[1], big[2], big[3], big);
+	ok = ok && truncate(path, 0) == 0 && scc_check_tthl(big, data, SCC_LEAF_SIZE, count);
+	scc_close_connection();
+	seed_cache_remove(scc_cache, big, "test");
+	hub_free(data);
+	return ok;
+});
+
+/* No slot, no hashing. */
+EXO_TEST(seedcc_tthl_needs_a_slot, {
+	char big[SEED_TTH_STR_LEN + 1];
+	char line[512];
+	uint8_t* data;
+	int client;
+	int ok;
+	scc_reset();
+	data = scc_store_large(73, big);
+	if (!data) return 0;
+	scc_policy.max_upload_per_user = 1;
+	ok = seed_cc_connect_to_peer(&scc_policy, &scc_peer, "ADC/1.0", scc_listen_port, "t1") == 1 && scc_ready_connection();
+	snprintf(line, sizeof(line), "CGET tthl TTH/%s 0 -1\n", big);
+	ok = ok && scc_send(line) && scc_read_line(line, sizeof(line)) && !strncmp(line, "CSTA 153 ", 9);
+	scc_policy.max_upload_per_user = 0;
+	client = scc_fd;
+	scc_drop_dials(1);
+	scc_fd = client;
+	scc_close_connection();
+	seed_cache_remove(scc_cache, big, "test");
+	hub_free(data);
+	return ok;
+});
+
+/* --- slow senders --------------------------------------------------------- */
+
+static size_t scc_active_ingests(void)
+{
+	struct seed_cache_stats stats;
+	seed_cache_get_stats(scc_cache, &stats);
+	return stats.active_ingests;
+}
+
+/* Send half the file, a byte two seconds later, and the rest. @return 1 if it was
+   accepted, 0 if the seeder let go of the slot after that byte, -1 on error. */
+static int scc_slow_ingest(int min_rate)
+{
+	char line[512];
+	size_t half = SCC_SIZE / 2;
+	time_t until;
+	int result = -1;
+	int i;
+	scc_reset();
+	scc_policy.ingest_min_rate = min_rate;
+	scc_policy.ingest_rate_interval = 1;
+
+	if (!scc_open_connection() || !seed_grant_issue_download(scc_grants, SCC_TOKEN, SCC_CID, scc_dl_tth,
+		SCC_SIZE, "slow.png", time(NULL)) || !scc_handshake())
+		return -1;
+	snprintf(line, sizeof(line), "CINF ID%s TO%s\n", SCC_CID, SCC_TOKEN);
+	if (!scc_send(line) || !scc_read_line(line, sizeof(line))) return -1;
+	snprintf(line, sizeof(line), "CSND file TTH/%s 0 %d\n", scc_dl_tth, SCC_SIZE);
+	if (!scc_send(line) || !scc_send_bytes(scc_dl_data, half)) return -1;
+
+	for (until = time(NULL) + 3; time(NULL) < until; )
+		net_backend_process();
+	if (scc_active_ingests() == 1 && scc_send_bytes(scc_dl_data + half, 1))
+	{
+		/* A turn with nothing to do sleeps for a second: only a few of them. */
+		for (i = 0; i < 4 && scc_active_ingests(); i++)
+			net_backend_process();
+		result = 0;
+		if (scc_active_ingests() && scc_send_bytes(scc_dl_data + half + 1, SCC_SIZE - half - 1))
+		{
+			for (i = 0; i < 50 && scc_active_ingests(); i++)
+				net_backend_process();
+			result = seed_cache_lookup(scc_cache, scc_dl_tth, NULL) ? 1 : -1;
+		}
+	}
+	scc_policy.ingest_min_rate = 0;
+	scc_policy.ingest_rate_interval = 0;
+	scc_close_connection();
+	return result;
+}
+
+EXO_TEST(seedcc_trickled_ingest_loses_its_slot, {
+	return scc_slow_ingest(1024 * 1024) == 0;
+});
+
+EXO_TEST(seedcc_ingest_above_the_minimum_rate_is_kept, {
+	return scc_slow_ingest(1) == 1;
+});
+
+EXO_TEST(seedcc_no_minimum_rate_by_default, {
+	return scc_slow_ingest(0) == 1;
 });

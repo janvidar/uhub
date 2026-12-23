@@ -2,6 +2,7 @@
 
 #include <dirent.h>
 #include <sqlite3.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 
 #include "seeder/cache.h"
@@ -1075,4 +1076,44 @@ EXO_TEST(seedcache_board_listings, {
 	return ok && !seed_cache_unlist_from_board(sc_cache, tth, "two")
 		&& seed_cache_unlist_from_board(sc_cache, tth, "one")
 		&& !seed_cache_has_listings(sc_cache);
+});
+
+static int sc_degraded(void)
+{
+	struct seed_cache_stats stats;
+	seed_cache_get_stats(sc_cache, &stats);
+	return stats.degraded;
+}
+
+/* A disk that fails stops ingest until it works again, not until a restart. */
+EXO_TEST(seedcache_resumes_after_disk_error, {
+	enum seed_error err = SEED_OK;
+	time_t now;
+	int ok;
+	if (!sc_fresh() || rename(SC_DIR "/tmp", SC_DIR "/gone") != 0) return 0;
+	ok = !sc_ingest(1024, 1, "CID", &err) && sc_degraded();
+	now = time(NULL);
+	seed_cache_sweep(sc_cache, now + 70);       /* still broken: the wait doubles */
+	ok = ok && sc_degraded() && rename(SC_DIR "/gone", SC_DIR "/tmp") == 0;
+	seed_cache_sweep(sc_cache, now + 100);      /* not time yet */
+	ok = ok && sc_degraded() && !sc_ingest(1024, 1, "CID", &err) && err == SEED_ERR_DEGRADED;
+	seed_cache_sweep(sc_cache, now + 200);
+	return ok && !sc_degraded() && sc_ingest(1024, 1, "CID", &err) == 1;
+});
+
+/* Running out of descriptors fails that one ingest. */
+EXO_TEST(seedcache_no_descriptors_does_not_degrade, {
+	enum seed_error err = SEED_OK;
+	struct seed_ingest_request req;
+	struct seed_ingest* job;
+	struct rlimit old;
+	struct rlimit none;
+	if (!sc_fresh() || getrlimit(RLIMIT_NOFILE, &old) != 0) return 0;
+	memset(&req, 0, sizeof(req));
+	none = old;
+	none.rlim_cur = 0;
+	setrlimit(RLIMIT_NOFILE, &none);
+	job = seed_ingest_begin(sc_cache, &req, &err);
+	setrlimit(RLIMIT_NOFILE, &old);
+	return !job && err == SEED_ERR_IO && !sc_degraded() && sc_ingest(1024, 1, "CID", &err) == 1;
 });

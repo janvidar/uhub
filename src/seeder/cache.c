@@ -138,6 +138,10 @@ struct seed_ingest
 	char     origin_addr[64];
 };
 
+/** Seconds before a cache that failed to write tries again: doubled each time. */
+#define SEED_RETRY_MIN 60
+#define SEED_RETRY_MAX 3600
+
 struct seed_cache
 {
 	char     dir[SEED_DIR_MAX];
@@ -167,6 +171,8 @@ struct seed_cache
 	size_t   serial;
 	time_t   stamp;
 	int      degraded;
+	time_t   retry_at;      /* when to see whether the disk works again */
+	int      retry_delay;
 
 	size_t   listings;      /* rows in the "listed" table */
 	int      listings_full; /* some entry was not recorded there */
@@ -295,17 +301,77 @@ static sqlite3_stmt* seed_prepare(struct seed_cache* cache, const char* sql)
 	return stmt;
 }
 
-/**
- * A metadata write failed. The bytes on disk are still fine, but the cache can
- * no longer be trusted to remember what it holds, so ingest stops and the
- * operator is told once.
+/*
+ * The disk does not work, or the cache can no longer be trusted to remember what
+ * it holds. The bytes already there are still fine, so serving goes on, but
+ * ingest stops until seed_cache_sweep() finds that writing works again.
  */
+static void seed_suspend(struct seed_cache* cache, const char* what, const char* why)
+{
+	if (cache->degraded)
+		return;
+
+	cache->retry_delay = cache->retry_delay ? MIN(cache->retry_delay * 2, SEED_RETRY_MAX) : SEED_RETRY_MIN;
+	cache->retry_at = time(NULL) + cache->retry_delay;
+	cache->degraded = 1;
+	LOG_ERROR("seed: %s failed: %s -- cache degraded, ingest suspended; trying again in %d seconds",
+		what, why, cache->retry_delay);
+}
+
+/* A file or directory could not be made. Being out of descriptors or memory
+   passes, and says nothing about the disk: then only this ingest fails. */
+static void seed_file_failed(struct seed_cache* cache, const char* what, const char* path)
+{
+	int error = errno;
+
+	LOG_ERROR("seed: %s failed: %s: %s", what, path, strerror(error));
+	if (error != EMFILE && error != ENFILE && error != ENOMEM && error != EINTR && error != EAGAIN)
+		seed_suspend(cache, what, strerror(error));
+}
+
+/* A metadata write failed. */
 static void seed_degrade(struct seed_cache* cache, const char* what)
 {
-	if (!cache->degraded)
-		LOG_ERROR("seed: %s failed: %s -- cache degraded, ingest suspended",
-			what, sqlite3_errmsg(cache->db));
-	cache->degraded = 1;
+	seed_suspend(cache, what, sqlite3_errmsg(cache->db));
+}
+
+/* Can the cache write again, both files and records? */
+static int seed_probe_disk(struct seed_cache* cache)
+{
+	static const char block[4096];
+	char path[SEED_PATH_MAX];
+	int ok;
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/tmp/probe.part", cache->dir);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0)
+		return 0;
+	ok = write(fd, block, sizeof(block)) == (ssize_t) sizeof(block) && fsync(fd) == 0;
+	ok = close(fd) == 0 && ok;
+	unlink(path);
+
+	/* Creating a table is a write to the database; nothing of it is kept. */
+	return ok && sqlite3_exec(cache->db,
+		"BEGIN IMMEDIATE; CREATE TABLE probe (x); INSERT INTO probe VALUES (1); DROP TABLE probe; COMMIT",
+		NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static void seed_retry(struct seed_cache* cache, time_t now)
+{
+	if (!cache->degraded || now < cache->retry_at)
+		return;
+
+	if (!seed_probe_disk(cache))
+	{
+		if (!sqlite3_get_autocommit(cache->db))
+			sqlite3_exec(cache->db, "ROLLBACK", NULL, NULL, NULL);
+		cache->retry_delay = MIN(cache->retry_delay * 2, SEED_RETRY_MAX);
+		cache->retry_at = now + cache->retry_delay;
+		return;
+	}
+	cache->degraded = 0;
+	LOG_INFO("seed: the cache can be written to again; ingest resumed");
 }
 
 /** Run a statement that returns no rows, then reset it. @return 1 on success. */
@@ -922,6 +988,7 @@ void seed_cache_sweep(struct seed_cache* cache, time_t now)
 	if (!cache)
 		return;
 
+	seed_retry(cache, now);
 	seed_expire(cache, now);
 	seed_evict(cache, SEED_MAX_EVICT_PER_SWEEP);
 	seed_flush_touches(cache);
@@ -1044,8 +1111,7 @@ struct seed_ingest* seed_ingest_begin(struct seed_cache* cache, const struct see
 	job->fd = open(job->tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	if (job->fd < 0)
 	{
-		LOG_ERROR("seed: unable to create %s: %s", job->tmp_path, strerror(errno));
-		cache->degraded = 1;
+		seed_file_failed(cache, "creating a file", job->tmp_path);
 		job->tmp_path[0] = '\0';
 		hub_free(job);
 		if (error)
@@ -1084,6 +1150,7 @@ int seed_ingest_write(struct seed_ingest* job, const void* data, size_t len)
 {
 	const uint8_t* ptr = (const uint8_t*) data;
 	size_t written = 0;
+	int error;
 
 	if (!job || !data)
 		return -SEED_ERR_IO;
@@ -1121,9 +1188,10 @@ int seed_ingest_write(struct seed_ingest* job, const void* data, size_t len)
 		{
 			if (errno == EINTR)
 				continue;
-			LOG_ERROR("seed: write failed: %s", strerror(errno));
-			if (errno == ENOSPC || errno == EIO || errno == EDQUOT)
-				job->cache->degraded = 1;
+			error = errno;
+			LOG_ERROR("seed: write failed: %s", strerror(error));
+			if (error == ENOSPC || error == EIO || error == EDQUOT)
+				seed_suspend(job->cache, "writing", strerror(error));
 			return -SEED_ERR_IO;
 		}
 		written += (size_t) ret;
@@ -1150,15 +1218,13 @@ static int seed_ingest_publish(struct seed_ingest* job, const char* tth)
 	seed_fanout_path(cache, tth, dir, sizeof(dir), 1);
 	if (!seed_mkdir(dir))
 	{
-		LOG_ERROR("seed: unable to create %s: %s", dir, strerror(errno));
-		cache->degraded = 1;
+		seed_file_failed(cache, "publishing a file", dir);
 		return 0;
 	}
 	seed_fanout_path(cache, tth, dir, sizeof(dir), 2);
 	if (!seed_mkdir(dir))
 	{
-		LOG_ERROR("seed: unable to create %s: %s", dir, strerror(errno));
-		cache->degraded = 1;
+		seed_file_failed(cache, "publishing a file", dir);
 		return 0;
 	}
 
@@ -1171,8 +1237,7 @@ static int seed_ingest_publish(struct seed_ingest* job, const char* tth)
 	 */
 	if (rename(job->tmp_path, path) != 0)
 	{
-		LOG_ERROR("seed: unable to publish %s: %s", path, strerror(errno));
-		cache->degraded = 1;
+		seed_file_failed(cache, "publishing a file", path);
 		return 0;
 	}
 	job->tmp_path[0] = '\0';
@@ -1207,6 +1272,7 @@ static int seed_ingest_publish(struct seed_ingest* job, const char* tth)
 
 	cache->entries++;
 	cache->bytes_used += job->received;
+	cache->retry_delay = 0;
 	return 1;
 }
 

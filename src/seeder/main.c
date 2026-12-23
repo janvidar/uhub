@@ -191,7 +191,12 @@ static void pidfile_destroy(void)
  * callbacks carry a void* and nothing else, and because there is exactly one of
  * these per process.
  */
-static struct seeder_context
+static /* A peer that sends a file slower than this many bytes per second, over this many
+   seconds, is dropped to free the ingest slot. */
+#define SEEDER_INGEST_MIN_RATE      (16 * 1024)
+#define SEEDER_INGEST_RATE_INTERVAL 15
+
+struct seeder_context
 {
 	struct seed_config          config;
 	struct seed_cache*          cache;
@@ -953,6 +958,8 @@ static int seeder_start(struct seeder_context* ctx)
 	ctx->cc_policy.ingest_interval       = ctx->config.seed_ingest_interval;
 	ctx->cc_policy.ingest_per_user       = ctx->config.seed_ingest_per_user;
 	ctx->cc_policy.ingest_quota_kb       = ctx->config.seed_ingest_quota_kb;
+	ctx->cc_policy.ingest_min_rate       = SEEDER_INGEST_MIN_RATE;
+	ctx->cc_policy.ingest_rate_interval  = SEEDER_INGEST_RATE_INTERVAL;
 
 	/*
 	 * The same TLS settings serve both directions: what the transfer port

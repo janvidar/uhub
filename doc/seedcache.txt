@@ -497,11 +497,13 @@ instead. A datagram lost on the way is not detected, so on a network that drops
 outbound UDP set seed_udp_results = no, and every result goes through the hub.
 
 A client that asks for leaf hashes (CGET tthl) gets them, worked out from the
-cached file when asked for: the cache stores files, not tiger tree leaf data.
+cached file when first asked for: the cache stores files, not tiger tree leaf
+data. The hashing takes an upload slot and is done a piece at a time, so other
+connections are served meanwhile, and the leaves of the last 32 files asked
+about are remembered.
 They are cut the way DC++ cuts them -- blocks of at least 64 KiB, doubled
 until the file takes at most 512 -- and checked against the file's TTH before
-they are sent. A file over 64 MiB is too large to hash on request without
-holding up every other connection, so for one of those the answer is a
+they are sent. A file over 64 MiB is not hashed on request: the answer is a
 recoverable error status (151) instead, and the connection stays open for the
 file itself. Not every client takes that for an answer: one that drops the
 download on it needs the file kept under 64 MiB (seed_max_file_size).
@@ -566,7 +568,9 @@ Limits, all enforced continuously:
                          expires. This is also how long the record of who
                          posted what is kept, so it is the retention period for
                          that information. Default 30 days.
-  seed_max_concurrent_ingest   Downloads into the cache at once.
+  seed_max_concurrent_ingest   Downloads into the cache at once. A user who sends
+                         a file slower than 16 KiB/s, measured over 15 seconds,
+                         is dropped to free the slot.
   seed_max_concurrent_upload   Transfers out of the cache at once. Beyond it,
                          a request is refused with a "slots full" status rather
                          than queued forever.
@@ -581,8 +585,10 @@ they already opened. Pins are runtime state and never survive a restart.
 Space for an ingest is reserved up front at the announced size, so several
 concurrent ingests cannot collectively overshoot the cache size. If the disk
 returns an out-of-space or I/O error the cache marks itself degraded and
-refuses further ingests until it is restarted; it keeps serving what it already
-has.
+refuses further ingests; it keeps serving what it already has. It tries writing
+again after a minute, then after twice as long each time up to an hour, and
+resumes when that works. Running out of file descriptors fails only the ingest
+that ran into it.
 
 
 7. Operating it
@@ -787,8 +793,8 @@ It searches by TTH only. Content is found by exact hash. There is no filename
 or substring search over the cache, and the seeder does not answer searches
 that carry no TR term.
 
-It stores files, not tiger tree leaf data, so a client asking for leaf hashes
-is told so and falls back to a plain transfer.
+It stores files, not tiger tree leaf data. Leaf hashes are worked out when a
+client asks for them, and only for files up to 64 MiB.
 
 The default file size limit is small -- 2 MiB. It is meant for the screenshots
 and small documents that get pasted into a conversation, not for distributing

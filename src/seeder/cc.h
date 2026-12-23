@@ -227,6 +227,16 @@ struct seed_cc_policy
 	int ingest_per_user;  /** Files per window, 0 = unlimited. */
 	int ingest_quota_kb;  /** KiB per window, 0 = unlimited. */
 
+	/*
+	 * The slowest a download into the cache may be: a peer that sends less than
+	 * ingest_min_rate bytes per second, over any ingest_rate_interval seconds,
+	 * is dropped, so that it cannot hold on to an ingest slot with a byte now
+	 * and then. Either at 0 switches this off. Ranges are not covered: those
+	 * take no slot, and go at the pace of whoever reads them.
+	 */
+	int ingest_min_rate;
+	int ingest_rate_interval;
+
 	/* TLS parameters for an outbound ADCS dial. NULL selects the defaults. */
 	const char* tls_version;
 	const char* tls_ciphersuite;
@@ -508,5 +518,22 @@ extern int seed_cc_request_token(const struct seed_cc_policy* policy, const char
 
 /** Transfers currently occupying an upload slot. */
 extern size_t seed_cc_active_uploads(void);
+
+/**
+ * How far has the download requested with @p token (seed_cc_request_token(), or
+ * any other download grant) got?
+ *
+ * @param out_got receives the bytes of the body received so far. May be NULL.
+ * @return 1 while its connection is up and past the handshake, 0 when it has not
+ *         come or has gone.
+ */
+extern int seed_cc_download_progress(const char* token, uint64_t* out_got);
+
+/**
+ * Hang up on the download requested with @p token, if it is connected. Not for
+ * use from within seed_cc_policy::on_download for that same download. The grant
+ * of one that has not connected yet is the caller's to release.
+ */
+extern void seed_cc_download_cancel(const char* token);
 
 #endif /* HAVE_UHUB_SEEDER_CC_H */

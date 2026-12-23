@@ -64,9 +64,15 @@
 #define SEED_CC_CHUNK        (16 * 1024)
 
 /* The largest file whose leaf hashes are worked out on request (about 80 ms
-   of hashing on a desktop machine), and the reads that is done in. */
+   of hashing on a desktop machine), the reads that is done in, and how much of
+   it is done before everybody else gets a turn. */
 #define SEED_CC_TTHL_MAX     ((uint64_t) 64 * 1024 * 1024)
 #define SEED_CC_TTHL_READ    (64 * 1024)
+#define SEED_CC_TTHL_BUDGET  (256 * 1024)
+
+/* Files whose leaves are remembered, so that asking again costs nothing. Up to
+   12 KiB each. */
+#define SEED_CC_LEAF_CACHE   32
 #define SEED_CC_WRITE_BUDGET (64 * 1024)
 #define SEED_CC_READ_BUDGET  (64 * 1024)
 
@@ -113,6 +119,7 @@ enum seed_cc_state
 	CC_STATE_SUP,     /* waiting for the peer's CSUP */
 	CC_STATE_INF,     /* waiting for the peer's CINF (which carries the grant) */
 	CC_STATE_READY,   /* upload role: waiting for a CGET/CGFI */
+	CC_STATE_HASHING, /* upload role: working out leaf hashes, not reading meanwhile */
 	CC_STATE_SENDING, /* upload role: streaming a body, no longer reading */
 	CC_STATE_DL_SND,  /* download role: our CGET is out, waiting for the CSND */
 	CC_STATE_DL_BODY  /* download role: reading the body into the ingest */
@@ -125,12 +132,28 @@ static const char* cc_state_name(enum seed_cc_state state)
 		case CC_STATE_SUP:     return "SUP";
 		case CC_STATE_INF:     return "INF";
 		case CC_STATE_READY:   return "READY";
+		case CC_STATE_HASHING: return "HASHING";
 		case CC_STATE_SENDING: return "SENDING";
 		case CC_STATE_DL_SND:  return "DL_SND";
 		case CC_STATE_DL_BODY: return "DL_BODY";
 	}
 	return "?";
 }
+
+/** Leaf hashes being worked out for a CGET tthl. The file itself is held by the
+    connection, as for an upload. */
+struct cc_hashing
+{
+	struct tth_context ctx;
+	size_t   count;     /* leaves in all */
+	size_t   index;     /* the leaf being hashed */
+	uint64_t block;     /* bytes per leaf */
+	uint64_t at;        /* next byte to hash */
+	uint64_t start;     /* the part of the leaf data that was asked for */
+	uint64_t length;
+	int      took_slot; /* an upload slot was taken for this alone */
+	uint8_t  leaves[TTH_LEAF_MAX_COUNT * TTH_SIZE];
+};
 
 struct seed_cc_connection
 {
@@ -180,6 +203,7 @@ struct seed_cc_connection
 	char     chunk[SEED_CC_CHUNK];
 	size_t   chunk_len;
 	size_t   chunk_sent;
+	struct cc_hashing* hashing; /* set in CC_STATE_HASHING only */
 
 	/* Download role. */
 	struct seed_ingest* ingest; /* live job while non-NULL */
@@ -202,6 +226,8 @@ struct seed_cc_connection
 	char     want_name[SEED_NAME_MAX];
 	uint64_t in_remaining; /* body bytes still to read */
 	uint64_t in_total;     /* body bytes the peer announced in its CSND */
+	time_t   rate_since;   /* the rate is measured from here ... */
+	uint64_t rate_remaining; /* ... when this much was still to come */
 
 	/* Every live connection is on one list, see seed_cc_connections. */
 	struct seed_cc_connection* next;
@@ -843,13 +869,76 @@ static const char* cc_tag(struct seed_cc_connection* b)
 	return buf;
 }
 
+/** Let go of the file being sent or hashed. */
+static void cc_release_file(struct seed_cc_connection* b)
+{
+	if (b->fd >= 0)
+	{
+		close(b->fd);
+		b->fd = -1;
+	}
+
+	if (b->pinned)
+	{
+		seed_cache_unpin(b->policy->cache, b->pin_tth);
+		b->pinned = 0;
+	}
+}
+
+static void cc_release_slot(struct seed_cc_connection* b)
+{
+	if (b->counted)
+	{
+		if (seed_cc_uploads > 0)
+			seed_cc_uploads--;
+		b->counted = 0;
+	}
+}
+
+/*
+ * Is there an upload slot for this connection? One we dialled already took its
+ * slot when it dialled, so it is neither charged twice nor refused for occupying
+ * its own slot.
+ */
+static int cc_slot_available(const struct seed_cc_connection* b)
+{
+	size_t max_uploads = b->policy->max_concurrent_upload;
+
+	if (b->counted)
+		return 1;
+
+	if (max_uploads > 0 && seed_cc_uploads >= max_uploads)
+	{
+		LOG_TRACE("seed_cc: upload limit (%lu) reached, refusing %s",
+			(unsigned long) max_uploads, ip_convert_to_string(&b->addr));
+		return 0;
+	}
+
+	if (cc_peer_slots_full(b->policy, b->cid))
+	{
+		LOG_TRACE("seed_cc: %s holds all the upload slots one user may have", b->cid);
+		return 0;
+	}
+	return 1;
+}
+
+/** Take a slot, unless the connection has one. @return 1 if it was taken now. */
+static int cc_take_slot(struct seed_cc_connection* b)
+{
+	if (b->counted)
+		return 0;
+	seed_cc_uploads++;
+	b->counted = 1;
+	return 1;
+}
+
 /*
  * The one and only teardown. Every error and completion path funnels through
  * here, which is what makes "the pin is released exactly once" checkable by
- * inspection: the pin is taken in exactly one place, recorded in b->pinned
- * immediately, and dropped only here -- and only when b->pinned is still set,
- * which it never is twice because the struct is freed on the way out. The
- * ingest job and the upload slot are held and released the same way.
+ * inspection: a pin is recorded in b->pinned as soon as it is taken, and
+ * dropped only by cc_release_file() while that is set -- here, and once the leaf
+ * hashes of a file are done. The ingest job and the upload slot are held and
+ * released the same way.
  *
  * The connection grant is deliberately *not* released here: it is consumed the
  * moment the CINF that quoted it is accepted, so a grant is good for exactly
@@ -904,24 +993,10 @@ static void seed_cc_destroy(struct seed_cc_connection* b, const char* reason)
 			b->policy->on_body_done(b->policy->on_body_ptr, b->token, 0);
 	}
 
-	if (b->fd >= 0)
-	{
-		close(b->fd);
-		b->fd = -1;
-	}
-
-	if (b->pinned)
-	{
-		seed_cache_unpin(b->policy->cache, b->pin_tth);
-		b->pinned = 0;
-	}
-
-	if (b->counted)
-	{
-		if (seed_cc_uploads > 0)
-			seed_cc_uploads--;
-		b->counted = 0;
-	}
+	hub_free(b->hashing);
+	b->hashing = NULL;
+	cc_release_file(b);
+	cc_release_slot(b);
 
 	if (b->connect_job)
 	{
@@ -1081,12 +1156,12 @@ static void cc_update_events(struct seed_cc_connection* b)
 {
 	int events = 0;
 
-	if (cc_out_pending(b) || b->state == CC_STATE_SENDING)
+	if (cc_out_pending(b) || b->state == CC_STATE_SENDING || b->state == CC_STATE_HASHING)
 		events |= NET_EVENT_WRITE;
 
 	/* While streaming a body there is nothing the peer can tell us that we act
 	   on, so it is not read; anything it sends stays in the socket buffer. */
-	if (b->state != CC_STATE_SENDING)
+	if (b->state != CC_STATE_SENDING && b->state != CC_STATE_HASHING)
 		events |= NET_EVENT_READ;
 
 	net_con_update(b->connection, events);
@@ -1099,7 +1174,6 @@ static int cc_handle_get(struct seed_cc_connection* b, const struct seed_cc_requ
 {
 	struct seed_cache* cache = b->policy->cache;
 	struct seed_entry entry;
-	size_t max_uploads = b->policy->max_concurrent_upload;
 	uint64_t length = 0;
 	char line[128];
 
@@ -1122,20 +1196,8 @@ static int cc_handle_get(struct seed_cc_connection* b, const struct seed_cc_requ
 		return cc_send_status(b, SEED_CC_STATUS_BAD_RANGE, "File\\spart\\snot\\savailable", 0);
 	}
 
-	/* A connection we dialled already took its slot when it dialled, so it is
-	   neither charged twice nor refused for occupying its own slot. */
-	if (!b->counted && max_uploads > 0 && seed_cc_uploads >= max_uploads)
-	{
-		LOG_TRACE("seed_cc: upload limit (%lu) reached, refusing %s",
-			(unsigned long) max_uploads, ip_convert_to_string(&b->addr));
+	if (!cc_slot_available(b))
 		return cc_send_status(b, SEED_CC_STATUS_SLOTS_FULL, "Slots\\sfull", 0);
-	}
-
-	if (!b->counted && cc_peer_slots_full(b->policy, b->cid))
-	{
-		LOG_TRACE("seed_cc: %s holds all the upload slots one user may have", b->cid);
-		return cc_send_status(b, SEED_CC_STATUS_SLOTS_FULL, "Slots\\sfull", 0);
-	}
 
 	/* Pin first and record it immediately, so that from this point on every exit
 	   runs through seed_cc_destroy() and drops it exactly once. */
@@ -1152,11 +1214,7 @@ static int cc_handle_get(struct seed_cc_connection* b, const struct seed_cc_requ
 
 	b->offset = req->start;
 	b->remaining = length;
-	if (!b->counted)
-	{
-		seed_cc_uploads++;
-		b->counted = 1;
-	}
+	cc_take_slot(b);
 
 	snprintf(line, sizeof(line), "CSND file TTH/%s %" PRIu64 " %" PRIu64 "\n",
 		b->pin_tth, req->start, length);
@@ -1170,13 +1228,72 @@ static int cc_handle_get(struct seed_cc_connection* b, const struct seed_cc_requ
 }
 
 /*
+ * The leaves of the files asked about last. They follow from the hash alone and
+ * were checked against it, so an entry never goes stale; whether the file is
+ * still held is asked of the cache each time.
+ */
+struct cc_leaf_entry
+{
+	char     tth[SEED_TTH_STR_LEN + 1];
+	uint64_t used;
+	uint8_t  leaves[TTH_LEAF_MAX_COUNT * TTH_SIZE];
+};
+static struct cc_leaf_entry cc_leaf_cache[SEED_CC_LEAF_CACHE];
+static uint64_t cc_leaf_clock = 0;
+
+static const uint8_t* cc_leaves_find(const char* tth)
+{
+	size_t i;
+
+	for (i = 0; i < SEED_CC_LEAF_CACHE; i++)
+	{
+		if (strcmp(cc_leaf_cache[i].tth, tth) == 0)
+		{
+			cc_leaf_cache[i].used = ++cc_leaf_clock;
+			return cc_leaf_cache[i].leaves;
+		}
+	}
+	return NULL;
+}
+
+static void cc_leaves_store(const char* tth, const uint8_t* leaves, size_t count)
+{
+	struct cc_leaf_entry* oldest = &cc_leaf_cache[0];
+	size_t i;
+
+	for (i = 0; i < SEED_CC_LEAF_CACHE; i++)
+	{
+		if (cc_leaf_cache[i].used < oldest->used)
+			oldest = &cc_leaf_cache[i];
+	}
+	memcpy(oldest->tth, tth, SEED_TTH_STR_LEN + 1);
+	memcpy(oldest->leaves, leaves, count * TTH_SIZE);
+	oldest->used = ++cc_leaf_clock;
+}
+
+/* @return 0 if the connection was destroyed. */
+static int cc_send_leaves(struct seed_cc_connection* b, const char* tth, const uint8_t* leaves,
+	uint64_t start, uint64_t length)
+{
+	char line[128];
+
+	snprintf(line, sizeof(line), "CSND tthl TTH/%s %" PRIu64 " %" PRIu64 "\n", tth, start, length);
+	if (!cc_queue(b, line))
+		return 0;
+
+	cbuf_append_bytes(b->out, (const char*) leaves + start, (size_t) length);
+	return 1;
+}
+
+/*
  * CGET tthl: the leaf hashes of a cached file, worked out from the file when
- * asked for. Nothing is stored -- the cache keeps files -- and a client asks
- * once per download, just before the file itself, on the same connection.
+ * first asked for. The cache keeps files and not leaves; a client asks once per
+ * download, just before the file itself, on the same connection.
  *
- * Above SEED_CC_TTHL_MAX the hashing would hold up every other connection for
- * too long, so the answer there is the recoverable 1xx it always used to be.
- * A client that takes "no leaves" for an answer then fetches the file anyway.
+ * Hashing takes an upload slot and is done a piece at a time from the event loop
+ * (cc_hash_some), so nobody else waits for it. Above SEED_CC_TTHL_MAX it is not
+ * worth it, and the answer is the recoverable 1xx: a client that takes "no
+ * leaves" for an answer then fetches the file anyway.
  *
  * @return 0 if the connection was destroyed.
  */
@@ -1184,17 +1301,9 @@ static int cc_handle_get_tthl(struct seed_cc_connection* b, const struct seed_cc
 {
 	struct seed_cache* cache = b->policy->cache;
 	struct seed_entry entry;
-	uint8_t leaves[TTH_LEAF_MAX_COUNT * TTH_SIZE];
-	uint8_t root[TTH_SIZE];
-	uint8_t want[TTH_SIZE];
-	uint64_t block;
+	struct cc_hashing* h;
+	const uint8_t* known;
 	uint64_t length = 0;
-	size_t count;
-	size_t i;
-	char* buf;
-	int fd;
-	int ok = 1;
-	char line[128];
 
 	/* A peek, not a lookup: the file itself is fetched next, and that is the
 	   access that counts. */
@@ -1204,74 +1313,114 @@ static int cc_handle_get_tthl(struct seed_cc_connection* b, const struct seed_cc
 	if (entry.size > SEED_CC_TTHL_MAX)
 		return cc_send_status(b, SEED_CC_STATUS_NO_TTHL, "Leaf\\shashes\\snot\\savailable", 0);
 
-	count = tth_leaf_count(entry.size);
-	block = tth_leaf_block_size(entry.size);
-
-	if (!seed_cc_range_ok((uint64_t) count * TTH_SIZE, req->start, req->bytes, &length))
+	if (!seed_cc_range_ok((uint64_t) tth_leaf_count(entry.size) * TTH_SIZE, req->start, req->bytes, &length))
 		return cc_send_status(b, SEED_CC_STATUS_BAD_RANGE, "File\\spart\\snot\\savailable", 0);
+
+	known = cc_leaves_find(entry.tth);
+	if (known)
+		return cc_send_leaves(b, entry.tth, known, req->start, length);
+
+	if (!cc_slot_available(b))
+		return cc_send_status(b, SEED_CC_STATUS_SLOTS_FULL, "Slots\\sfull", 0);
 
 	if (!seed_cache_pin(cache, entry.tth))
 		return cc_send_status(b, SEED_CC_STATUS_NO_FILE, "File\\snot\\savailable", 0);
+	memcpy(b->pin_tth, entry.tth, SEED_TTH_STR_LEN + 1);
+	b->pinned = 1;
+	b->entry_size = entry.size;
 
-	fd = seed_cache_open_file(cache, entry.tth);
-	if (fd < 0)
+	b->fd = seed_cache_open_file(cache, entry.tth);
+	if (b->fd < 0)
 	{
-		seed_cache_unpin(cache, entry.tth);
+		cc_release_file(b);
 		return cc_send_status(b, SEED_CC_STATUS_NO_FILE, "File\\snot\\savailable", 0);
 	}
 
-	buf = (char*) hub_malloc(SEED_CC_TTHL_READ);
-	for (i = 0; ok && i < count; i++)
+	h = (struct cc_hashing*) hub_malloc_zero(sizeof(struct cc_hashing));
+	tth_init(&h->ctx);
+	h->count = tth_leaf_count(entry.size);
+	h->block = tth_leaf_block_size(entry.size);
+	h->start = req->start;
+	h->length = length;
+	h->took_slot = cc_take_slot(b);
+	b->hashing = h;
+	b->state = CC_STATE_HASHING;
+	return 1;
+}
+
+/*
+ * Hash up to SEED_CC_TTHL_BUDGET more bytes, and answer when that was the last.
+ *
+ * @return 1 when the request has been answered, 0 when there is more to do or
+ *         the connection was destroyed.
+ */
+static int cc_hash_some(struct seed_cc_connection* b)
+{
+	struct cc_hashing* h = b->hashing;
+	uint8_t root[TTH_SIZE];
+	uint8_t want[TTH_SIZE];
+	size_t budget = SEED_CC_TTHL_BUDGET;
+	char* buf = (char*) hub_malloc(SEED_CC_TTHL_READ);
+	int ok = 1;
+
+	while (h->index < h->count && budget > 0)
 	{
-		struct tth_context ctx;
-		uint64_t at = (uint64_t) i * block;
-		uint64_t end = at + block;
+		uint64_t end = MIN(((uint64_t) h->index + 1) * h->block, b->entry_size);
 
-		if (end > entry.size)
-			end = entry.size;
-
-		tth_init(&ctx);
-		while (at < end)
+		if (h->at < end)
 		{
-			size_t want_bytes = SEED_CC_TTHL_READ;
-			ssize_t got;
+			size_t size = (size_t) MIN(end - h->at, (uint64_t) SEED_CC_TTHL_READ);
+			ssize_t got = seed_cache_read(b->policy->cache, b->fd, b->entry_size, h->at, buf, size);
 
-			if ((uint64_t) want_bytes > end - at)
-				want_bytes = (size_t) (end - at);
-			got = seed_cache_read(cache, fd, entry.size, at, buf, want_bytes);
 			if (got <= 0)
 			{
 				ok = 0;
 				break;
 			}
-			tth_update(&ctx, buf, (size_t) got);
-			at += (uint64_t) got;
+			tth_update(&h->ctx, buf, (size_t) got);
+			h->at += (uint64_t) got;
+			budget -= MIN(budget, (size_t) got);
 		}
-		tth_finalize(&ctx, leaves + i * TTH_SIZE);
+
+		if (h->at >= end)
+		{
+			tth_finalize(&h->ctx, h->leaves + h->index * TTH_SIZE);
+			tth_init(&h->ctx);
+			h->index++;
+		}
 	}
 	hub_free(buf);
-	close(fd);
-	seed_cache_unpin(cache, entry.tth);
+
+	if (ok && h->index < h->count)
+		return 0;
+
+	b->hashing = NULL;
+	b->state = CC_STATE_READY;
+	cc_release_file(b);
+	if (h->took_slot)
+		cc_release_slot(b);
 
 	/* Leaves that do not hash up to the TTH they are for would make the client
 	   throw away good data -- or keep bad data -- so a file that does not
 	   match its name on disk is not described at all. */
-	tth_root_from_leaves(leaves, count, root);
-	if (!ok || !tth_from_string(entry.tth, want) || memcmp(root, want, TTH_SIZE) != 0)
+	if (ok)
 	{
-		LOG_WARN("seed_cc: TTH=%s could not be hashed into leaves that match it", entry.tth);
-		return cc_send_status(b, SEED_CC_STATUS_NO_TTHL, "Leaf\\shashes\\snot\\savailable", 0);
+		tth_root_from_leaves(h->leaves, h->count, root);
+		ok = tth_from_string(b->pin_tth, want) && memcmp(root, want, TTH_SIZE) == 0;
 	}
 
-	snprintf(line, sizeof(line), "CSND tthl TTH/%s %" PRIu64 " %" PRIu64 "\n",
-		entry.tth, req->start, length);
-	if (!cc_queue(b, line))
-		return 0;
-
-	cbuf_append_bytes(b->out, (const char*) leaves + req->start, (size_t) length);
-	LOG_TRACE("seed_cc: sending %lu leaves of %" PRIu64 " bytes for TTH=%s to %s",
-		(unsigned long) count, block, entry.tth, ip_convert_to_string(&b->addr));
-	return 1;
+	if (ok)
+	{
+		cc_leaves_store(b->pin_tth, h->leaves, h->count);
+		ok = cc_send_leaves(b, b->pin_tth, h->leaves, h->start, h->length);
+	}
+	else
+	{
+		LOG_WARN("seed_cc: TTH=%s could not be hashed into leaves that match it", b->pin_tth);
+		ok = cc_send_status(b, SEED_CC_STATUS_NO_TTHL, "Leaf\\shashes\\snot\\savailable", 0);
+	}
+	hub_free(h);
+	return ok;
 }
 
 /* @return 0 if the connection was destroyed. */
@@ -1465,6 +1614,8 @@ static int cc_handle_snd(struct seed_cc_connection* b, const struct seed_cc_requ
 
 	b->in_remaining = (uint64_t) req->bytes;
 	b->in_total = (uint64_t) req->bytes;
+	b->rate_since = time(NULL);
+	b->rate_remaining = b->in_remaining;
 	b->state = CC_STATE_DL_BODY;
 	return 1;
 }
@@ -1694,6 +1845,7 @@ static int cc_handle_line(struct seed_cc_connection* b, const char* line, size_t
 				break;
 			return cc_handle_snd(b, &req);
 
+		case CC_STATE_HASHING:
 		case CC_STATE_SENDING:
 		case CC_STATE_DL_BODY:
 			/* Not read in these states; getting here would be a bug. */
@@ -1706,6 +1858,28 @@ static int cc_handle_line(struct seed_cc_connection* b, const char* line, size_t
 }
 
 /* -- event handling -------------------------------------------------------- */
+
+/*
+ * Is this ingest too slow to keep its slot? Asked whenever bytes arrive, which is
+ * often enough: when none do, the idle timeout ends it.
+ */
+static int cc_ingest_too_slow(struct seed_cc_connection* b)
+{
+	const struct seed_cc_policy* policy = b->policy;
+	time_t now = time(NULL);
+	uint64_t got = b->rate_remaining - b->in_remaining;
+
+	if (!b->ingest || policy->ingest_min_rate <= 0 || policy->ingest_rate_interval <= 0 ||
+		now < b->rate_since + policy->ingest_rate_interval)
+		return 0;
+
+	if (got < (uint64_t) policy->ingest_min_rate * (uint64_t) (now - b->rate_since))
+		return 1;
+
+	b->rate_since = now;
+	b->rate_remaining = b->in_remaining;
+	return 0;
+}
 
 static void cc_read_body(struct seed_cc_connection* b, struct net_connection* con)
 {
@@ -1728,7 +1902,7 @@ static void cc_read_body(struct seed_cc_connection* b, struct net_connection* co
 			return;
 		}
 		if (got == 0)
-			return; /* EWOULDBLOCK -- resume on the next readable event */
+			break; /* EWOULDBLOCK -- resume on the next readable event */
 
 		net_con_set_timeout(con, SEED_CC_TIMEOUT);
 		budget -= (size_t) got;
@@ -1736,6 +1910,9 @@ static void cc_read_body(struct seed_cc_connection* b, struct net_connection* co
 		if (!cc_ingest_bytes(b, b->chunk, (size_t) got))
 			return; /* finished or failed; b is gone either way */
 	}
+
+	if (cc_ingest_too_slow(b))
+		seed_cc_destroy(b, "the peer is sending too slowly to keep an ingest slot");
 }
 
 /*
@@ -1803,6 +1980,8 @@ static int cc_probe_event(struct seed_cc_connection* b, struct net_connection* c
 	return handshake > 0;
 }
 
+static void cc_handle_lines(struct seed_cc_connection* b);
+
 static void cc_read_event(struct seed_cc_connection* b, struct net_connection* con)
 {
 	ssize_t bytes;
@@ -1836,7 +2015,12 @@ static void cc_read_event(struct seed_cc_connection* b, struct net_connection* c
 
 	b->line_len += (size_t) bytes;
 	net_con_set_timeout(con, SEED_CC_TIMEOUT);
+	cc_handle_lines(b);
+}
 
+/* Act on the lines received so far. */
+static void cc_handle_lines(struct seed_cc_connection* b)
+{
 	while (b->line_len)
 	{
 		size_t used = 0;
@@ -1883,6 +2067,9 @@ static void cc_read_event(struct seed_cc_connection* b, struct net_connection* c
 			b->line_len = 0;
 			break;
 		}
+
+		if (b->state == CC_STATE_HASHING)
+			break; /* what follows is taken up again once this is answered */
 	}
 
 	cc_update_events(b);
@@ -1919,6 +2106,15 @@ static void cc_write_event(struct seed_cc_connection* b, struct net_connection* 
 	if (b->close_after_flush)
 	{
 		seed_cc_destroy(b, "the reply has been sent");
+		return;
+	}
+
+	if (b->state == CC_STATE_HASHING)
+	{
+		/* Level triggered: called again as long as there is more to hash. */
+		net_con_set_timeout(con, SEED_CC_TIMEOUT);
+		if (cc_hash_some(b))
+			cc_handle_lines(b);
 		return;
 	}
 
@@ -2241,6 +2437,39 @@ int seed_cc_connect_to_peer(const struct seed_cc_policy* policy, const struct se
 }
 
 /* -- asking a peer for content --------------------------------------------- */
+
+/** The download that quoted @p token, if it is connected. */
+static struct seed_cc_connection* cc_find_download(const char* token)
+{
+	struct seed_cc_connection* b;
+
+	if (!token || !*token)
+		return NULL;
+
+	for (b = seed_cc_connections; b; b = b->next)
+	{
+		if ((b->state == CC_STATE_DL_SND || b->state == CC_STATE_DL_BODY) && strcmp(b->token, token) == 0)
+			return b;
+	}
+	return NULL;
+}
+
+int seed_cc_download_progress(const char* token, uint64_t* out_got)
+{
+	struct seed_cc_connection* b = cc_find_download(token);
+
+	if (out_got)
+		*out_got = b ? b->in_total - b->in_remaining : 0;
+	return b != NULL;
+}
+
+void seed_cc_download_cancel(const char* token)
+{
+	struct seed_cc_connection* b = cc_find_download(token);
+
+	if (b)
+		seed_cc_destroy(b, "the download is not wanted any more");
+}
 
 int seed_cc_request_token(const struct seed_cc_policy* policy, const char* cid,
 	const char* tth, uint64_t size, const char* name, char out_token[SEED_TOKEN_MAX + 1])
