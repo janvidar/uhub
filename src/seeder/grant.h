@@ -238,6 +238,13 @@ extern void seed_grant_sweep(struct seed_grants* grants, time_t now);
 extern size_t seed_grant_count(struct seed_grants* grants);
 
 /**
+ * What is still expected from @p cid: the unexpired download grants issued to
+ * it, and the sum of the sizes they announced.
+ */
+extern void seed_grant_pending(struct seed_grants* grants, const char* cid, time_t now,
+                               size_t* out_count, uint64_t* out_bytes);
+
+/**
  * Mint a fresh token: 15 random bytes as 24 base32 characters, which need no
  * ADC escaping and are comfortably inside SEED_TOKEN_MAX.
  *

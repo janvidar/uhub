@@ -517,6 +517,9 @@ static void ADC_client_on_user_inf(struct ADC_client* client, struct adc_message
 	if (!adc_msg_has_named_argument(msg, "ID"))
 		return;
 
+	if (rb_tree_size(client->users) >= ADC_CLIENT_MAX_USERS)
+		return;
+
 	user = (struct ADC_user*) hub_malloc_zero(sizeof(struct ADC_user));
 	user->sid = msg->source;
 	ADC_client_user_apply_inf(user, msg);
@@ -1220,6 +1223,7 @@ static void ADC_client_on_hbri_request(struct ADC_client* client, struct adc_mes
 {
 	struct ADC_client_hbri_request req;
 	struct ADC_client_hbri* v;
+	struct ip_addr_encap addr;
 
 	if (!client->hbri)
 	{
@@ -1240,6 +1244,17 @@ static void ADC_client_on_hbri_request(struct ADC_client* client, struct adc_mes
 	{
 		LOG_WARN("adc[%s] the hub asked for %s validation over the protocol this session already uses; ignoring it.",
 			ADC_client_host(client), ADC_client_af_name(req.af));
+		return;
+	}
+
+	/* The hub names the address and the port, so neither may lead anywhere the
+	   hub itself is not: see ADC_client_may_dial(). */
+	memset(&addr, 0, sizeof(addr));
+	if (ip_convert_to_binary(req.address, &addr) == -1 || !ADC_client_may_dial(client, &addr, 0) ||
+	    (req.port < 1024 && req.port != client->address.port))
+	{
+		LOG_WARN("adc[%s] refusing to connect to %s port %u for HBRI validation: not an address this hub can be at.",
+			ADC_client_host(client), req.address, (unsigned) req.port);
 		return;
 	}
 
@@ -1290,6 +1305,34 @@ void ADC_client_set_hbri(struct ADC_client* client, int enable)
 int ADC_client_get_hbri(const struct ADC_client* client)
 {
 	return client ? client->hbri : 0;
+}
+
+int ADC_client_scope_ok(const struct ip_addr_encap* hub, const struct ip_addr_encap* addr, int allow_private)
+{
+	enum ip_scope limit = hub ? ip_get_scope(hub) : IP_SCOPE_GLOBAL;
+	enum ip_scope scope = ip_get_scope(addr);
+
+	if (scope == IP_SCOPE_NONE)
+		return 0;
+
+	if (limit == IP_SCOPE_NONE)
+		limit = IP_SCOPE_GLOBAL;
+
+	return scope >= limit || (allow_private && scope == IP_SCOPE_PRIVATE);
+}
+
+int ADC_client_may_dial(const struct ADC_client* client, const struct ip_addr_encap* addr, int allow_private)
+{
+	struct ip_addr_encap hub;
+
+	if (!client || !addr)
+		return 0;
+
+	memset(&hub, 0, sizeof(hub));
+	if (!client->con || ip_convert_to_binary(net_get_peer_address(net_con_get_sd(client->con)), &hub) == -1)
+		return ADC_client_scope_ok(NULL, addr, allow_private);
+
+	return ADC_client_scope_ok(&hub, addr, allow_private);
 }
 
 const char* ADC_client_get_local_address(const struct ADC_client* client, int af)

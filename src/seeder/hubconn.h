@@ -46,6 +46,7 @@
 #include "system.h"
 #include "adc/adctypes.h"
 #include "adc/sid.h"
+#include "network/ipcalc.h"
 #include "seeder/udp.h"
 
 struct adc_message;
@@ -317,6 +318,12 @@ extern sid_t seed_hub_own_sid(struct seed_hub* hub);
  * connection. Stable across restarts (see the PID file, below). Never NULL.
  */
 extern const char* seed_hub_own_cid(struct seed_hub* hub);
+
+/**
+ * May the seeder send to an address this hub published for one of its users?
+ * @see ADC_client_may_dial().
+ */
+extern int seed_hub_may_dial(struct seed_hub* hub, const struct ip_addr_encap* addr, int allow_private);
 
 /**
  * Look a user up in the roster. The result is owned by the roster and is

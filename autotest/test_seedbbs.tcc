@@ -6,6 +6,11 @@
 #include "adc/sid.h"
 #include "seeder/bbs.h"
 #include "seeder/hubconn.h"
+#include "seeder/cache.h"
+#include "seeder/cc.h"
+#include "seeder/config.h"
+#include "seeder/sniff.h"
+#include "testutil_net.h"
 
 /*
  * BBS0 bulletin boards: the wire parsing the seeder does on IBBD and IBBL, the
@@ -488,4 +493,100 @@ EXO_TEST(seedbbs_tombstone_keeps_other_types, {
 		&& seed_bbs_tombstone_may_remove(&none) == 0
 		&& seed_bbs_tombstone_may_remove(&prefix) == 0
 		&& seed_bbs_tombstone_may_remove(NULL) == 0;
+});
+
+/* -- a post listed on two boards ----------------------------------------- */
+
+#define BB_DIR "test_seedbbs.tmp"
+
+static void bb_event(struct seed_bbs* bbs, const char* board, const char* tth, uint64_t ts, int removed)
+{
+	struct seed_bbs_entry e;
+	memset(&e, 0, sizeof(e));
+	snprintf(e.tth, sizeof(e.tth), "%s", tth);
+	snprintf(e.board, sizeof(e.board), "%s", board);
+	e.timestamp = ts;
+	e.removed = removed;
+	seed_bbs_on_entry(bbs, &e);
+}
+
+/* Put a post document in the cache. */
+static int bb_store(struct seed_cache* cache, char out[SEED_TTH_STR_LEN + 1])
+{
+	static const char post[] = "IBB0 BDone SJhello\n\nHello, world.\n";
+	struct seed_ingest_request req;
+	struct seed_ingest* job;
+	struct seed_entry entry;
+	enum seed_error err;
+	memset(&req, 0, sizeof(req));
+	job = seed_ingest_begin(cache, &req, &err);
+	if (!job || seed_ingest_write(job, post, sizeof(post) - 1) != 0 || !seed_ingest_finish(job, &entry, &err))
+		return 0;
+	memcpy(out, entry.tth, SEED_TTH_STR_LEN + 1);
+	return 1;
+}
+
+static void bb_clean(void)
+{
+	if (system("rm -rf " BB_DIR) != 0)
+		return;
+}
+
+/* Anybody who may post can list somebody else's post on a second board and
+   withdraw it there. It goes when the last board lets go of it. */
+EXO_TEST(seedbbs_withdrawn_from_one_of_two_boards, {
+	struct seed_cache_config ccfg;
+	struct seed_config cfg;
+	struct seed_cc_policy policy;
+	struct seed_hub_callbacks cb;
+	struct seed_bbs_board board;
+	struct seed_cache* cache;
+	struct seed_hub* hub;
+	struct seed_bbs* bbs = NULL;
+	char tth[SEED_TTH_STR_LEN + 1];
+	int kept = 0;
+	int gone = 0;
+
+	bb_clean();
+	if (!test_net_acquire())
+		return 0;
+	seed_config_defaults(&cfg);
+	hub_free(cfg.seed_cache_dir);
+	cfg.seed_cache_dir = hub_strdup(BB_DIR);
+	hub_free(cfg.seed_hub_url);
+	cfg.seed_hub_url = hub_strdup("adc://127.0.0.1:1511");
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.dir = BB_DIR;
+	ccfg.max_bytes = 1024 * 1024;
+	ccfg.max_file_size = 1024 * 1024;
+	ccfg.allowed_types = SEED_TYPE_BBS_POST;
+	memset(&policy, 0, sizeof(policy));
+	memset(&cb, 0, sizeof(cb));
+	cache = seed_cache_open(&ccfg);
+	hub = seed_hub_create(&cfg, &cb, NULL);
+	policy.cache = cache;
+	if (cache && hub)
+		bbs = seed_bbs_create(cache, &policy, hub, &cfg);
+	if (bbs && bb_store(cache, tth))
+	{
+		memset(&board, 0, sizeof(board));
+		board.permissions = ADC_BBS_PERM_SUBSCRIBE;
+		snprintf(board.board, sizeof(board.board), "one");
+		seed_bbs_on_board(bbs, &board);
+		snprintf(board.board, sizeof(board.board), "two");
+		seed_bbs_on_board(bbs, &board);
+		bb_event(bbs, "one", tth, 100, 0);
+		bb_event(bbs, "two", tth, 101, 0);
+		bb_event(bbs, "two", tth, 102, 1);
+		kept = seed_cache_peek(cache, tth, NULL);
+		bb_event(bbs, "one", tth, 103, 1);
+		gone = !seed_cache_peek(cache, tth, NULL);
+	}
+	seed_bbs_destroy(bbs);
+	seed_hub_destroy(hub);
+	seed_cache_close(cache);
+	seed_config_free(&cfg);
+	test_net_release();
+	bb_clean();
+	return kept && gone;
 });

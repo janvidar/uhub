@@ -552,6 +552,31 @@ size_t seed_grant_count(struct seed_grants* grants)
 	return rb_tree_size(grants->by_token);
 }
 
+void seed_grant_pending(struct seed_grants* grants, const char* cid, time_t now,
+	size_t* out_count, uint64_t* out_bytes)
+{
+	struct rb_node* node;
+
+	*out_count = 0;
+	*out_bytes = 0;
+
+	if (!grants || !cid)
+		return;
+
+	/* The walk is bounded by SEED_GRANT_MAX_TOTAL, and goes to the end: the
+	   tree keeps its iterator inside itself. */
+	for (node = rb_tree_first(grants->by_token); node; node = rb_tree_next(grants->by_token))
+	{
+		const struct seed_grant_entry* entry = (const struct seed_grant_entry*) node->value;
+
+		if (!entry->grant.is_download || entry->grant.expires <= now || strcmp(entry->grant.cid, cid) != 0)
+			continue;
+
+		(*out_count)++;
+		*out_bytes += entry->grant.size;
+	}
+}
+
 int seed_grant_make_token(char out[SEED_TOKEN_MAX + 1])
 {
 	/* 15 bytes encode to exactly 24 base32 characters, which need no ADC

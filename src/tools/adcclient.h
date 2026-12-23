@@ -503,6 +503,30 @@ void ADC_client_set_hbri(struct ADC_client* client, int enable);
 int ADC_client_get_hbri(const struct ADC_client* client);
 
 /**
+ * May this client connect to @p addr because the hub said so?
+ *
+ * Every address of another user, and the HBRI address, is only the hub's word,
+ * and a hostile hub could name a service on this host or on its network. So an
+ * address may be no narrower in scope than the hub's own: a hub reached over
+ * the Internet cannot name a private address, and only a hub on this host can
+ * name this host.
+ *
+ * @param allow_private accept private addresses from any hub, for a client on
+ *                      the same network as the users of a public hub.
+ * @return 1 if it may.
+ */
+int ADC_client_may_dial(const struct ADC_client* client, const struct ip_addr_encap* addr, int allow_private);
+
+/** The rule behind ADC_client_may_dial(), for a hub at @p hub (NULL: unknown). */
+int ADC_client_scope_ok(const struct ip_addr_encap* hub, const struct ip_addr_encap* addr, int allow_private);
+
+/**
+ * Users remembered per hub. A hub can invent as many as there are SIDs, so what
+ * it can make a client store needs a ceiling; users past it are not seen.
+ */
+#define ADC_CLIENT_MAX_USERS 32768
+
+/**
  * This host's own address in family @p af (AF_INET or AF_INET6), as the source
  * address the routing table would use to reach the hub -- "", never NULL, when
  * there is no route in that family, or before it has been worked out.

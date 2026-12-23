@@ -307,6 +307,7 @@ static void seeder_on_search(void* ptr, const struct seed_user* from, const char
 	struct seeder_context* ctx = (struct seeder_context*) ptr;
 	struct seed_entry entry;
 	const char* address = NULL;
+	struct ip_addr_encap addr;
 	uint16_t port = 0;
 	int slots;
 
@@ -332,6 +333,8 @@ static void seeder_on_search(void* ptr, const struct seed_user* from, const char
 	 * answered through the hub.
 	 */
 	if (ctx->udp && seed_user_udp_target(from, &address, &port)
+		&& ip_convert_to_binary(address, &addr) != -1
+		&& seed_hub_may_dial(ctx->hub, &addr, ctx->config.seed_peer_allow_private)
 		&& seeder_answer_by_udp(ctx, address, port, &entry, slots, token ? token : "", sudp_key))
 	{
 		LOG_INFO("seed: answering %s for TTH=%s by %s to %s port %u (%" PRIu64 " bytes, %d slots, token \"%s\")",
@@ -419,6 +422,13 @@ static void seeder_on_connect_req(void* ptr, const struct seed_user* from, const
 	{
 		LOG_WARN("seed: %s asked us to connect, but the hub published no address we can dial for it.",
 			from->nick);
+		return;
+	}
+
+	if (!seed_hub_may_dial(ctx->hub, &addr, ctx->config.seed_peer_allow_private))
+	{
+		LOG_WARN("seed: not connecting to %s at %s: a private or local address, named by a hub that is not on that "
+			"network (see seed_peer_allow_private).", from->nick, from->address);
 		return;
 	}
 
@@ -939,6 +949,7 @@ static int seeder_start(struct seeder_context* ctx)
 	ctx->cc_policy.grants                = ctx->grants;
 	ctx->cc_policy.cid                   = seed_hub_own_cid(ctx->hub);
 	ctx->cc_policy.max_concurrent_upload = (size_t) ctx->config.seed_max_concurrent_upload;
+	ctx->cc_policy.max_upload_per_user   = (size_t) ctx->config.seed_max_upload_per_user;
 	ctx->cc_policy.ingest_interval       = ctx->config.seed_ingest_interval;
 	ctx->cc_policy.ingest_per_user       = ctx->config.seed_ingest_per_user;
 	ctx->cc_policy.ingest_quota_kb       = ctx->config.seed_ingest_quota_kb;

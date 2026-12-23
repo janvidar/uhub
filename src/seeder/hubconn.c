@@ -262,6 +262,9 @@ const struct seed_user* seed_roster_update(struct seed_roster* roster, const str
 		return entry;
 	}
 
+	if (rb_tree_size(roster->by_sid) >= ADC_CLIENT_MAX_USERS)
+		return NULL;
+
 	entry = (struct seed_user*) hub_malloc_zero(sizeof(struct seed_user));
 	if (!entry)
 		return NULL;
@@ -1899,6 +1902,11 @@ sid_t seed_hub_own_sid(struct seed_hub* hub)
 const char* seed_hub_own_cid(struct seed_hub* hub)
 {
 	return hub ? hub->cid : "";
+}
+
+int seed_hub_may_dial(struct seed_hub* hub, const struct ip_addr_encap* addr, int allow_private)
+{
+	return hub && hub->client && ADC_client_may_dial(hub->client, addr, allow_private);
 }
 
 const struct seed_user* seed_hub_user_by_sid(struct seed_hub* hub, sid_t sid)

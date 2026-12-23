@@ -167,7 +167,16 @@ struct seed_cache
 	size_t   serial;
 	time_t   stamp;
 	int      degraded;
+
+	size_t   listings;      /* rows in the "listed" table */
+	int      listings_full; /* some entry was not recorded there */
 };
+
+/**
+ * Board entries remembered. The hub decides how many there are, so there is a
+ * ceiling; past it, a withdrawn post stays cached until it is evicted.
+ */
+#define SEED_MAX_LISTINGS 262144
 
 /* Columns, in the order every entry-shaped SELECT below uses them. */
 #define SEED_COLUMNS \
@@ -360,6 +369,10 @@ int seed_cache_pin(struct seed_cache* cache, const char* tth)
 	pin = seed_pin_find(cache, tth);
 	if (pin)
 	{
+		/* Its record has gone; the file only waits for the last reader. */
+		if (pin->unlink_pending)
+			return 0;
+
 		pin->refs++;
 		return 1;
 	}
@@ -970,6 +983,14 @@ struct seed_ingest* seed_ingest_begin(struct seed_cache* cache, const struct see
 	if (reserve > cache->max_file_size)
 		reserve = cache->max_file_size;
 
+	/* Not even an empty cache would do, so do not empty it to find that out. */
+	if (cache->bytes_max && (cache->bytes_reserved + reserve) > cache->bytes_max)
+	{
+		if (error)
+			*error = SEED_ERR_FULL;
+		return NULL;
+	}
+
 	if (cache->bytes_max && (cache->bytes_used + cache->bytes_reserved + reserve) > cache->bytes_max)
 	{
 		cache->bytes_reserved += reserve;
@@ -1119,6 +1140,7 @@ static int seed_ingest_publish(struct seed_ingest* job, const char* tth)
 	char dir[SEED_SUBDIR_MAX];
 	char path[SEED_PATH_MAX];
 	time_t now = time(NULL);
+	struct seed_pin* pin;
 
 	if (fsync(job->fd) != 0)
 		LOG_WARN("seed: fsync failed: %s", strerror(errno));
@@ -1154,6 +1176,15 @@ static int seed_ingest_publish(struct seed_ingest* job, const char* tth)
 		return 0;
 	}
 	job->tmp_path[0] = '\0';
+
+	/*
+	 * The same content may have been removed while somebody was still reading
+	 * it. The rename has just replaced that file, so the removal is complete,
+	 * and the last reader must not unlink the new copy when it lets go.
+	 */
+	pin = seed_pin_find(cache, tth);
+	if (pin)
+		pin->unlink_pending = 0;
 
 	seed_bind_tth(cache->st_insert, 1, tth);
 	sqlite3_bind_int64(cache->st_insert, 2, (sqlite3_int64) job->received);
@@ -1553,7 +1584,96 @@ static const char* seed_schema =
 	"CREATE INDEX IF NOT EXISTS seed_lru ON seed(last_access);"
 	"CREATE INDEX IF NOT EXISTS seed_origin ON seed(origin_cid);"
 	"CREATE TABLE IF NOT EXISTS blocked ("
-		"tth TEXT PRIMARY KEY, who TEXT, reason TEXT, ts INTEGER);";
+		"tth TEXT PRIMARY KEY, who TEXT, reason TEXT, ts INTEGER);"
+	"CREATE TABLE IF NOT EXISTS listed ("
+		"tth TEXT NOT NULL, board TEXT NOT NULL, PRIMARY KEY (tth, board)) WITHOUT ROWID;";
+
+/* -- bulletin board listings ----------------------------------------------- */
+
+/** Run a statement that takes a TTH and a board. @return 1 on success. */
+static int seed_listing_exec(struct seed_cache* cache, const char* sql, const char* tth, const char* board)
+{
+	sqlite3_stmt* stmt = seed_prepare(cache, sql);
+	int ok;
+
+	if (!stmt)
+		return 0;
+
+	seed_bind_tth(stmt, 1, tth);
+	sqlite3_bind_text(stmt, 2, board, -1, SQLITE_TRANSIENT);
+	ok = seed_step_done(cache, stmt, "board listing");
+	sqlite3_finalize(stmt);
+	return ok;
+}
+
+/** @return the single number @p sql selects, or -1 on failure. */
+static sqlite3_int64 seed_listing_count(struct seed_cache* cache, const char* sql, const char* tth)
+{
+	sqlite3_stmt* stmt = seed_prepare(cache, sql);
+	sqlite3_int64 count = -1;
+
+	if (!stmt)
+		return -1;
+
+	if (tth)
+		seed_bind_tth(stmt, 1, tth);
+	if (sqlite3_step(stmt) == SQLITE_ROW)
+		count = sqlite3_column_int64(stmt, 0);
+	sqlite3_finalize(stmt);
+	return count;
+}
+
+int seed_cache_has_listings(struct seed_cache* cache)
+{
+	return cache && cache->listings > 0;
+}
+
+int seed_cache_list_on_board(struct seed_cache* cache, const char* tth, const char* board)
+{
+	if (!cache || !seed_valid_tth(tth) || !board || !*board)
+		return 0;
+
+	if (cache->listings >= SEED_MAX_LISTINGS)
+	{
+		if (!cache->listings_full)
+			LOG_WARN("seed: more than %d board entries; posts withdrawn from a board are kept from now on.",
+				SEED_MAX_LISTINGS);
+		cache->listings_full = 1;
+		return 0;
+	}
+
+	if (!seed_listing_exec(cache, "INSERT OR IGNORE INTO listed (tth, board) VALUES (?, ?);", tth, board))
+	{
+		cache->listings_full = 1;
+		return 0;
+	}
+
+	cache->listings += (size_t) sqlite3_changes(cache->db);
+	return 1;
+}
+
+int seed_cache_unlist_from_board(struct seed_cache* cache, const char* tth, const char* board)
+{
+	sqlite3_int64 left;
+	size_t changes;
+
+	if (!cache || !seed_valid_tth(tth) || !board || !*board)
+		return 0;
+
+	if (!seed_listing_exec(cache, "DELETE FROM listed WHERE tth = ? AND board = ?;", tth, board))
+		return 0;
+
+	changes = (size_t) sqlite3_changes(cache->db);
+	cache->listings -= (changes < cache->listings) ? changes : cache->listings;
+
+	/* With entries missing from the table, nobody can say that this was the
+	   last board, and the safe answer is to keep the post. */
+	if (cache->listings_full)
+		return 0;
+
+	left = seed_listing_count(cache, "SELECT COUNT(*) FROM listed WHERE tth = ?;", tth);
+	return left == 0;
+}
 
 static int seed_open_db(struct seed_cache* cache)
 {
@@ -1590,6 +1710,13 @@ static int seed_open_db(struct seed_cache* cache)
 	cache->st_touch = seed_prepare(cache, "UPDATE seed SET last_access = ?, hits = hits + ? WHERE tth = ?;");
 	cache->st_delete = seed_prepare(cache, "DELETE FROM seed WHERE tth = ?;");
 	cache->st_blocked = seed_prepare(cache, "SELECT 1 FROM blocked WHERE tth = ?;");
+
+	{
+		sqlite3_int64 count = seed_listing_count(cache, "SELECT COUNT(*) FROM listed;", NULL);
+
+		cache->listings = (count > 0) ? (size_t) count : 0;
+		cache->listings_full = (count < 0) || cache->listings >= SEED_MAX_LISTINGS;
+	}
 
 	return cache->st_lookup && cache->st_insert && cache->st_touch &&
 	       cache->st_delete && cache->st_blocked;

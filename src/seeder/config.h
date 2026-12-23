@@ -91,6 +91,8 @@ struct seed_config
 	int   seed_entry_ttl;             /* seconds, 0..315360000, default 2592000 */
 	int   seed_max_concurrent_ingest; /* 1..64, default 4 */
 	int   seed_max_concurrent_upload; /* 1..1024, default 16 */
+	int   seed_max_upload_per_user;   /* 0..1024, default 4 (0 = no limit) */
+	int   seed_peer_allow_private;    /* boolean, default 0 */
 	char* seed_allowed_types;         /* comma separated MIME types */
 
 	/* Who may cause an ingest, and how fast. */

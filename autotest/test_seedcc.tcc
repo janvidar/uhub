@@ -2699,3 +2699,63 @@ EXO_TEST(seedcc_no_ingest_left_running, {
 	return stats.active_ingests == 0;
 });
 
+
+/* --- one peer among others ------------------------------------------------ */
+
+/* Of four slots, one peer gets two: the third dial is refused, and one for
+   somebody else is not. */
+EXO_TEST(seedcc_upload_slots_per_user, {
+	struct seed_cc_peer other;
+	char cid[SEED_CID_LEN + 1];
+	int ok;
+	scc_reset();
+	other = scc_peer;
+	memset(cid, 'D', SEED_CID_LEN);
+	cid[SEED_CID_LEN] = '\0';
+	other.cid = cid;
+	scc_policy.max_upload_per_user = 2;
+	ok = seed_cc_connect_to_peer(&scc_policy, &scc_peer, "ADC/1.0", scc_listen_port, "t1") == 1
+		&& seed_cc_connect_to_peer(&scc_policy, &scc_peer, "ADC/1.0", scc_listen_port, "t2") == 1
+		&& seed_cc_connect_to_peer(&scc_policy, &scc_peer, "ADC/1.0", scc_listen_port, "t3") == 0
+		&& seed_cc_connect_to_peer(&scc_policy, &other, "ADC/1.0", scc_listen_port, "t4") == 1;
+	scc_policy.max_upload_per_user = 0;
+	while (seed_cc_active_uploads() > 0 && scc_accept_dial())
+	{
+		close(scc_fd);
+		scc_fd = -1;
+	}
+	scc_close_connection();
+	return ok && seed_cc_active_uploads() == 0;
+});
+
+/* What was asked for and has not arrived counts: a burst of requests must not
+   all pass before the first file is in the cache. */
+EXO_TEST(seedcc_quota_counts_pending_requests, {
+	char token[SEED_TOKEN_MAX + 1];
+	char tth[SEED_TTH_STR_LEN + 1];
+	int granted = 0;
+	int i;
+	scc_reset();
+	scc_policy.ingest_per_user = 3; /* one is in the cache already */
+	for (i = 0; i < 6; i++)
+	{
+		memcpy(tth, scc_dl_tth, sizeof(tth));
+		tth[0] = (char) ('B' + i);
+		granted += seed_cc_request_token(&scc_policy, SCC_CID, tth, 1024, NULL, token);
+	}
+	scc_reset();
+	return granted == 2;
+});
+
+EXO_TEST(seedcc_quota_counts_pending_bytes, {
+	char token[SEED_TOKEN_MAX + 1];
+	int ok;
+	scc_reset();
+	scc_policy.ingest_quota_kb = 16; /* 4 KiB are in the cache */
+	ok = seed_cc_request_token(&scc_policy, SCC_CID, scc_dl_tth, 10 * 1024, NULL, token) == 1
+		&& seed_cc_quota_allow(&scc_policy, SCC_CID, 4096, time(NULL)) == 0
+		&& seed_cc_quota_allow(&scc_policy, SCC_CID, 1024, time(NULL)) == 1
+		&& seed_cc_quota_allow_pending(&scc_policy, SCC_TTH, 4096, 5, time(NULL)) == 1;
+	scc_reset();
+	return ok;
+});

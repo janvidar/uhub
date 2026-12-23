@@ -77,7 +77,7 @@ static const struct seed_cfg_key SEED_CONFIG_KEYS[] =
 	STR_KEY(seed_tls_certificate,       0, NULL,                NULL),
 	STR_KEY(seed_tls_private_key,       0, NULL,                NULL),
 	STR_KEY(seed_tls_version,           0, "1.2",               "1.2,1.3"),
-	STR_KEY(seed_tls_ciphersuite,       0, "ECDH+AESGCM:DH+AESGCM:ECDH+AES256:DH+AES256:ECDH+AES128:DH+AES:ECDH+3DES:DH+3DES:RSA+AESGCM:RSA+AES:RSA+3DES:!aNULL:!MD5:!DSS", NULL),
+	STR_KEY(seed_tls_ciphersuite,       0, "ECDH+AESGCM:DH+AESGCM:ECDH+AES256:DH+AES256:ECDH+AES128:DH+AES:!aNULL:!MD5:!DSS", NULL),
 	STR_KEY(seed_tls_ciphersuites,      0, "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256", NULL),
 
 	/* Cache */
@@ -88,6 +88,8 @@ static const struct seed_cfg_key SEED_CONFIG_KEYS[] =
 	INT_KEY(seed_entry_ttl,             2592000, 0, 315360000),
 	INT_KEY(seed_max_concurrent_ingest, 4,    1, 64),
 	INT_KEY(seed_max_concurrent_upload, 16,   1, 1024),
+	INT_KEY(seed_max_upload_per_user,   4,    0, 1024),
+	BOOL_KEY(seed_peer_allow_private,   0),
 	STR_KEY(seed_allowed_types,         0, "image/png,image/jpeg,image/gif,image/webp,application/x-adc-bbs-post", NULL),
 
 	/* Ingest policy */
@@ -568,6 +570,9 @@ int seed_config_read(const char* file, struct seed_config* cfg)
 		memset(cfg, 0, sizeof(struct seed_config));
 		return 0;
 	}
+
+	if (*cfg->seed_password && file_is_world_readable(file))
+		LOG_WARN("%s holds a password and every user on this machine can read it; chmod 640 it.", file);
 
 	return 1;
 }

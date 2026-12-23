@@ -215,6 +215,9 @@ struct seed_cc_policy
 	/** Concurrent uploads across this module. 0 means no limit. */
 	size_t max_concurrent_upload;
 
+	/** How many of those one peer (one CID) may hold. 0 means no limit. */
+	size_t max_upload_per_user;
+
 	/*
 	 * Per-peer ingest quota, over a sliding window. Mirrors the seed_ingest_*
 	 * configuration keys. An interval of 0, or both limits at 0, switches the
@@ -299,12 +302,19 @@ struct seed_cc_policy
  * Would caching @p size more bytes for @p cid stay within the per-peer ingest
  * limits?
  *
- * The window is measured against what the cache already holds for that CID, so
- * there is no per-peer bookkeeping to keep in sync with eviction: content that
- * has been evicted no longer counts against whoever contributed it.
+ * The window is measured against what the cache already holds for that CID, plus
+ * what has been asked of it and has not arrived yet, so there is no per-peer
+ * bookkeeping to keep in sync with eviction: content that has been evicted no
+ * longer counts against whoever contributed it.
  *
+ * @param pending files on their way for this CID that this module does not know
+ *                about (URL mirroring).
  * @return 1 when a further ingest is permitted.
  */
+extern int seed_cc_quota_allow_pending(const struct seed_cc_policy* policy, const char* cid,
+                                       uint64_t size, size_t pending, time_t now);
+
+/** seed_cc_quota_allow_pending() with nothing else pending. */
 extern int seed_cc_quota_allow(const struct seed_cc_policy* policy, const char* cid,
                                uint64_t size, time_t now);
 

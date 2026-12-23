@@ -1034,3 +1034,45 @@ EXO_TEST(seedcache_error_strings, {
 	if (strcmp(seed_error_string(SEED_ERR_TTH_MISMATCH), "tth_mismatch") != 0) return 0;
 	return strcmp(seed_error_string((enum seed_error) 999), "unknown") == 0;
 });
+
+/* Removed while somebody reads it, and added again before they are done: the
+   last reader must not take the new copy with it. */
+EXO_TEST(seedcache_readded_while_pinned_is_kept, {
+	enum seed_error err = SEED_OK;
+	char tth[SEED_TTH_STR_LEN + 1];
+	char path[1024];
+	if (!sc_fresh() || !sc_ingest(4096, 5, "CID", &err)) return 0;
+	sc_tth(4096, 5, tth);
+	sc_data_path(tth, path, sizeof(path));
+	if (!seed_cache_pin(sc_cache, tth) || !seed_cache_remove(sc_cache, tth, "test")) return 0;
+	if (seed_cache_pin(sc_cache, tth)) return 0; /* gone: no new readers */
+	if (!sc_ingest(4096, 5, "CID", &err)) return 0;
+	seed_cache_unpin(sc_cache, tth);
+	return sc_exists(path) && seed_cache_lookup(sc_cache, tth, NULL) == 1;
+});
+
+/* A file that could not fit even in an empty cache does not empty it. */
+EXO_TEST(seedcache_too_large_evicts_nothing, {
+	enum seed_error err = SEED_OK;
+	struct seed_ingest_request req;
+	sc_config(64 * 1024, 64);
+	if (!sc_restart_clean() || !sc_ingest(4096, 6, "CID", &err)) return 0;
+	memset(&req, 0, sizeof(req));
+	req.announced_size = 512 * 1024;
+	return seed_ingest_begin(sc_cache, &req, &err) == NULL && err == SEED_ERR_FULL && sc_count() == 1;
+});
+
+/* Which boards list a hash, across a restart. */
+EXO_TEST(seedcache_board_listings, {
+	char tth[SEED_TTH_STR_LEN + 1];
+	int ok;
+	if (!sc_fresh()) return 0;
+	sc_tth(1024, 7, tth);
+	ok = !seed_cache_has_listings(sc_cache)
+		&& seed_cache_list_on_board(sc_cache, tth, "one") && seed_cache_list_on_board(sc_cache, tth, "one")
+		&& seed_cache_list_on_board(sc_cache, tth, "two");
+	ok = ok && sc_reopen() && seed_cache_has_listings(sc_cache);
+	return ok && !seed_cache_unlist_from_board(sc_cache, tth, "two")
+		&& seed_cache_unlist_from_board(sc_cache, tth, "one")
+		&& !seed_cache_has_listings(sc_cache);
+});

@@ -139,6 +139,27 @@ extern struct seed_cache* seed_cache_open(const struct seed_cache_config* cfg);
  */
 extern void seed_cache_close(struct seed_cache* cache);
 
+/*
+ * Which bulletin boards list a hash. One post may be listed on several boards,
+ * by different people, and it may only be deleted when the last of them has
+ * withdrawn it. Kept in the database, because a resumed board does not repeat
+ * the entries it sent before.
+ */
+
+/** @return 1 if any board entry is on record at all. */
+extern int seed_cache_has_listings(struct seed_cache* cache);
+
+/** Record that @p board lists @p tth. @return 1 if it is on record. */
+extern int seed_cache_list_on_board(struct seed_cache* cache, const char* tth, const char* board);
+
+/**
+ * Record that @p board withdrew @p tth.
+ *
+ * @return 1 if no board on record lists it any more, 0 if one does, or if that
+ *         cannot be told.
+ */
+extern int seed_cache_unlist_from_board(struct seed_cache* cache, const char* tth, const char* board);
+
 /**
  * Look an entry up without recording an access.
  *

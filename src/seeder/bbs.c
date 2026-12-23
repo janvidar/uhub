@@ -322,6 +322,12 @@ static void bbs_cursors_load(struct seed_bbs* bbs)
 	if (!bbs->cursor_path)
 		return;
 
+	/* A cache from before board entries were recorded has cursors and nothing
+	   on record. Start over once: the hub then sends every entry again, and
+	   posts already held are not fetched twice. */
+	if (!seed_cache_has_listings(bbs->cache))
+		return;
+
 	f = fopen(bbs->cursor_path, "r");
 	if (!f)
 		return;
@@ -616,9 +622,20 @@ void seed_bbs_on_entry(struct seed_bbs* bbs, const struct seed_bbs_entry* entry)
 		 * the seeder is a cache and honouring it is what a cache should do.
 		 * Replies are separate posts and are not touched.
 		 */
-		struct bbs_want* want = bbs_find_want(bbs, entry->tth);
+		struct bbs_want* want;
 		struct seed_entry cached;
 
+		/* Anybody who may post can list the hash of somebody else's post on a
+		   second board and withdraw it there. Only the last board to let go
+		   of a hash takes the post with it. */
+		if (!seed_cache_unlist_from_board(bbs->cache, entry->tth, entry->board))
+		{
+			LOG_DEBUG("seed_bbs: board \"%s\" withdrew TTH=%s, which another board still lists; kept.",
+				entry->board, entry->tth);
+			return;
+		}
+
+		want = bbs_find_want(bbs, entry->tth);
 		memset(&cached, 0, sizeof(cached));
 
 		if (want)
@@ -638,6 +655,8 @@ void seed_bbs_on_entry(struct seed_bbs* bbs, const struct seed_bbs_entry* entry)
 		}
 		return;
 	}
+
+	seed_cache_list_on_board(bbs->cache, entry->tth, entry->board);
 
 	/*
 	 * A ceiling on how much of one board's history is taken on in a session.

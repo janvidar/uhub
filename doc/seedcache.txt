@@ -82,7 +82,7 @@ A hub with no plugins configuration loads mod_auth_sqlite as part of its
 built-in default plugin set, on the database /var/lib/uhub/users.db, so there is
 usually nothing to configure here -- register the account with uhub-passwd(1):
 
-  % uhub-passwd /var/lib/uhub/users.db add "[hub]files" "a-long-password" ubot
+  % uhub-passwd /var/lib/uhub/users.db add "[hub]files" - ubot
 
 If the hub does have a plugins.conf, it replaces those defaults, so make sure an
 auth plugin is among them and use whichever database it names:
@@ -237,7 +237,8 @@ sets the lowest credential class whose posts are ingested, judged by the CT
 flag the hub publishes in the poster's INF (no CT for a guest, CT2 for a
 registered user, CT4 and up for operators). Per-user quotas limit how much any
 one account can push into the cache within a window -- seed_ingest_per_user
-files and seed_ingest_quota_kb kilobytes per seed_ingest_interval seconds.
+files and seed_ingest_quota_kb kilobytes per seed_ingest_interval seconds. What
+has been requested and has not arrived yet counts too, and so do mirrored URLs.
 
 
 4.2 Bulletin board posts (BBS0)
@@ -305,7 +306,10 @@ not work. seed_bbs_max_backlog caps how much of a board's history is taken on in
 one session; the rest follows on the next resume.
 
 Withdrawal. When the hub says a post has been withdrawn, the seeder deletes its
-cached copy. That is a request and not a deletion -- every client that read the
+cached copy, once no board that it is on lists the post any longer: whoever may
+post on one board can list somebody else's post there, and withdraw it again.
+What boards list is kept in the cache's index, so the first run after an upgrade
+reads every board once in full. That is a request and not a deletion -- every client that read the
 post may still hold it, and BBS0 is explicit that a withdrawal must never be
 presented to a user as a guarantee that a post is gone -- but honouring it is
 what a cache should do. Replies to a withdrawn post are separate posts and are
@@ -566,6 +570,8 @@ Limits, all enforced continuously:
   seed_max_concurrent_upload   Transfers out of the cache at once. Beyond it,
                          a request is refused with a "slots full" status rather
                          than queued forever.
+  seed_max_upload_per_user     How many of those one user may hold. Default 4,
+                         0 for no limit.
 
 An entry with a transfer in progress is pinned and is never evicted or expired.
 If a pinned entry is deleted, it disappears from the index immediately and the
@@ -764,7 +770,10 @@ for closed test setups.
 Connections are dialled at observed addresses only. When the seeder connects
 out to a client it uses the address the hub observed for that user, never an
 address supplied in the connect request, and it refuses ports below 1024 so it
-cannot be pointed at a privileged service. Tokens are single use and expire in
+cannot be pointed at a privileged service. The hub could lie about that address,
+so it may not be narrower in scope than the hub's own: only a hub reached at a
+private address can name private addresses (seed_peer_allow_private lifts that),
+and only a hub on this host can name this host. Tokens are single use and expire in
 60 seconds. Idle client-to-client connections are dropped after 30 seconds.
 
 

@@ -53,15 +53,20 @@ static const char* seed_deny_ranges[] = {
 	"255.255.255.255/32", /* limited broadcast */
 
 	/* IPv6 */
-	"::/128",             /* unspecified */
-	"::1/128",            /* loopback */
+	"::/96",              /* unspecified, loopback, IPv4-compatible */
 	"::ffff:0:0/96",      /* IPv4-mapped - the classic deny-list bypass */
+	"::ffff:0:0:0/96",    /* IPv4-translated (SIIT) */
 	"64:ff9b::/96",       /* NAT64 */
+	"64:ff9b:1::/48",     /* NAT64, local use */
 	"100::/64",           /* discard-only */
+	"2001::/23",          /* IETF protocol assignments, Teredo among them */
 	"2001:db8::/32",      /* documentation */
 	"2002::/16",          /* 6to4 */
+	"3fff::/20",          /* documentation */
+	"5f00::/16",          /* segment routing */
 	"fc00::/7",           /* unique local */
 	"fe80::/10",          /* link local */
+	"fec0::/10",          /* site local, deprecated */
 	"ff00::/8",           /* multicast */
 };
 

@@ -202,7 +202,55 @@ struct seed_cc_connection
 	char     want_name[SEED_NAME_MAX];
 	uint64_t in_remaining; /* body bytes still to read */
 	uint64_t in_total;     /* body bytes the peer announced in its CSND */
+
+	/* Every live connection is on one list, see seed_cc_connections. */
+	struct seed_cc_connection* next;
+	struct seed_cc_connection* prev;
 };
+
+/*
+ * Every live connection. What one peer holds -- upload slots, downloads under
+ * way -- is counted by walking it, so there is no second set of books. The list
+ * is as short as the number of open client connections.
+ */
+static struct seed_cc_connection* seed_cc_connections = NULL;
+
+static void cc_link(struct seed_cc_connection* b)
+{
+	b->prev = NULL;
+	b->next = seed_cc_connections;
+	if (b->next)
+		b->next->prev = b;
+	seed_cc_connections = b;
+}
+
+static void cc_unlink(struct seed_cc_connection* b)
+{
+	if (b->prev)
+		b->prev->next = b->next;
+	else
+		seed_cc_connections = b->next;
+	if (b->next)
+		b->next->prev = b->prev;
+	b->next = b->prev = NULL;
+}
+
+/** Has @p cid all the upload slots one peer may hold? */
+static int cc_peer_slots_full(const struct seed_cc_policy* policy, const char* cid)
+{
+	const struct seed_cc_connection* b;
+	size_t held = 0;
+
+	if (!policy->max_upload_per_user)
+		return 0;
+
+	for (b = seed_cc_connections; b; b = b->next)
+	{
+		if (b->counted && strcmp(b->initiator ? b->peer_cid : b->cid, cid) == 0)
+			held++;
+	}
+	return held >= policy->max_upload_per_user;
+}
 
 /* -- parsing (pure) -------------------------------------------------------- */
 
@@ -699,6 +747,13 @@ const char* seed_cc_protocol_for_dial(const struct seed_cc_policy* policy,
 
 int seed_cc_quota_allow(const struct seed_cc_policy* policy, const char* cid, uint64_t size, time_t now)
 {
+	return seed_cc_quota_allow_pending(policy, cid, size, 0, now);
+}
+
+int seed_cc_quota_allow_pending(const struct seed_cc_policy* policy, const char* cid,
+	uint64_t size, size_t pending, time_t now)
+{
+	const struct seed_cc_connection* b;
 	struct seed_entry entry;
 	uint64_t bytes = 0;
 	uint64_t max_bytes;
@@ -720,6 +775,21 @@ int seed_cc_quota_allow(const struct seed_cc_policy* policy, const char* cid, ui
 		return 1;
 
 	cutoff = now - interval;
+
+	/* What was asked for and has not arrived. Without it, a burst of requests
+	   all pass before the first of them lands in the cache. */
+	seed_grant_pending(policy->grants, cid, now, &count, &bytes);
+	count += pending;
+
+	for (b = seed_cc_connections; b; b = b->next)
+	{
+		if (b->state != CC_STATE_DL_SND && !(b->state == CC_STATE_DL_BODY && b->ingest))
+			continue;
+		if (strcmp(b->cid, cid) != 0)
+			continue;
+		count++;
+		bytes += b->in_total ? b->in_total : b->want_size;
+	}
 
 	/* Counted straight off the cache rather than from a side table, so a peer
 	   whose content was evicted is not still paying for it, and so there is no
@@ -881,6 +951,7 @@ static void seed_cc_destroy(struct seed_cc_connection* b, const char* reason)
 		b->out = NULL;
 	}
 
+	cc_unlink(b);
 	hub_free(b);
 }
 
@@ -1057,6 +1128,12 @@ static int cc_handle_get(struct seed_cc_connection* b, const struct seed_cc_requ
 	{
 		LOG_TRACE("seed_cc: upload limit (%lu) reached, refusing %s",
 			(unsigned long) max_uploads, ip_convert_to_string(&b->addr));
+		return cc_send_status(b, SEED_CC_STATUS_SLOTS_FULL, "Slots\\sfull", 0);
+	}
+
+	if (!b->counted && cc_peer_slots_full(b->policy, b->cid))
+	{
+		LOG_TRACE("seed_cc: %s holds all the upload slots one user may have", b->cid);
 		return cc_send_status(b, SEED_CC_STATUS_SLOTS_FULL, "Slots\\sfull", 0);
 	}
 
@@ -1313,6 +1390,15 @@ static int cc_ingest_bytes(struct seed_cc_connection* b, const char* data, size_
 	return 1;
 }
 
+/** Do @p size more bytes fit in the byte quota of the peer of @p b? */
+static int cc_quota_fits(const struct seed_cc_connection* b, uint64_t size)
+{
+	struct seed_cc_policy bytes_only = *b->policy;
+
+	bytes_only.ingest_per_user = 0;
+	return seed_cc_quota_allow(&bytes_only, b->cid, size, time(NULL));
+}
+
 /* @return 0 if the connection was destroyed. */
 static int cc_handle_snd(struct seed_cc_connection* b, const struct seed_cc_request* req)
 {
@@ -1344,6 +1430,15 @@ static int cc_handle_snd(struct seed_cc_connection* b, const struct seed_cc_requ
 		b->in_total = (uint64_t) req->bytes;
 		b->state = CC_STATE_DL_BODY;
 		return 1;
+	}
+
+	/* Nobody announced a size, so this is the first time the quota can be
+	   applied to it. Only the bytes: the file itself was counted when it was
+	   asked for. */
+	if (!b->want_size && !*b->want_file && !cc_quota_fits(b, (uint64_t) req->bytes))
+	{
+		seed_cc_destroy(b, "the file does not fit in the peer's ingest quota");
+		return 0;
 	}
 
 	memset(&ireq, 0, sizeof(ireq));
@@ -1951,6 +2046,7 @@ int seed_cc_accept(const struct seed_cc_policy* policy, struct net_connection* c
 	   the stream is read as ADC straight away. */
 	b->probing = policy->ssl_ctx ? 1 : 0;
 	memcpy(&b->addr, addr, sizeof(struct ip_addr_encap));
+	cc_link(b);
 
 	net_con_reinitialize(con, seed_cc_net_event, b, NET_EVENT_READ);
 	net_con_set_timeout(con, SEED_CC_TIMEOUT);
@@ -2099,6 +2195,9 @@ int seed_cc_connect_to_peer(const struct seed_cc_policy* policy, const struct se
 	if (policy->max_concurrent_upload > 0 && seed_cc_uploads >= policy->max_concurrent_upload)
 		return 0;
 
+	if (cc_peer_slots_full(policy, peer->cid))
+		return 0;
+
 	b = (struct seed_cc_connection*) hub_malloc_zero(sizeof(struct seed_cc_connection));
 	if (!b)
 		return 0;
@@ -2112,6 +2211,7 @@ int seed_cc_connect_to_peer(const struct seed_cc_policy* policy, const struct se
 	uhub_strlcpy(b->token, token, sizeof(b->token));
 	memcpy(b->peer_cid, peer->cid, SEED_CID_LEN + 1);
 
+	cc_link(b);
 	seed_cc_uploads++;
 	b->counted = 1;
 

@@ -245,6 +245,7 @@ struct seed_ingest_fetch
 {
 	struct seed_ingest_trigger* trigger;
 	struct seed_fetch* job; /** NULL when this slot is free. */
+	char cid[MAX_CID_LEN + 1]; /** Who posted the URL. */
 };
 
 struct seed_ingest_trigger
@@ -383,6 +384,7 @@ static int si_mirror_url(struct seed_ingest_trigger* trigger, const struct seed_
 {
 	struct seed_ingest_request req;
 	struct seed_ingest_fetch* slot = NULL;
+	size_t pending = 0;
 	size_t i;
 
 	for (i = 0; i < SEED_INGEST_MAX_FETCHES; i++)
@@ -400,6 +402,20 @@ static int si_mirror_url(struct seed_ingest_trigger* trigger, const struct seed_
 		return 0;
 	}
 
+	/* The quota covers mirrored files as well. Their size is not known before
+	   they arrive, so what counts up front is the number of files. */
+	for (i = 0; i < SEED_INGEST_MAX_FETCHES; i++)
+	{
+		if (trigger->fetches[i].job && strcmp(trigger->fetches[i].cid, from->cid) == 0)
+			pending++;
+	}
+
+	if (!seed_cc_quota_allow_pending(trigger->cc, from->cid, 0, pending, time(NULL)))
+	{
+		LOG_DEBUG("seed_ingest: ingest quota reached for %s; not mirroring.", from->nick);
+		return 0;
+	}
+
 	memset(&req, 0, sizeof(req));
 	req.expect_tth = NULL; /* the hash of a mirrored URL is not known in advance */
 	req.name = *embed->name ? embed->name : NULL;
@@ -408,6 +424,7 @@ static int si_mirror_url(struct seed_ingest_trigger* trigger, const struct seed_
 	req.origin_addr = *from->address ? from->address : NULL;
 
 	slot->trigger = trigger;
+	uhub_strlcpy(slot->cid, from->cid, sizeof(slot->cid));
 	slot->job = si_fetch_start(trigger->cache, trigger->config, embed->url, &req,
 		si_fetch_done, slot);
 	if (!slot->job)

@@ -1011,3 +1011,39 @@ EXO_TEST(adchbri_ip_convert_failure_is_minus_one, {
 		&& ip_convert_to_binary("192.0.2.5", &addr) == AF_INET
 		&& ip_convert_to_binary("2001:db8::5", &addr) == AF_INET6;
 });
+
+/* ---------------------------------------------------------------------------
+ * Which addresses a hub may send this client to
+ * ------------------------------------------------------------------------- */
+
+static int ah_scope(const char* hub, const char* addr, int allow_private)
+{
+	struct ip_addr_encap h;
+	struct ip_addr_encap a;
+	memset(&h, 0, sizeof(h));
+	memset(&a, 0, sizeof(a));
+	if ((hub && ip_convert_to_binary(hub, &h) == -1) || ip_convert_to_binary(addr, &a) == -1)
+		return -1;
+	return ADC_client_scope_ok(hub ? &h : NULL, &a, allow_private);
+}
+
+EXO_TEST(adchbri_scope_public_hub, {
+	return ah_scope("8.8.8.8", "9.9.9.9", 0) == 1 && ah_scope("8.8.8.8", "2001:4860::1", 0) == 1
+		&& ah_scope("8.8.8.8", "192.168.1.1", 0) == 0 && ah_scope("8.8.8.8", "127.0.0.1", 0) == 0
+		&& ah_scope("8.8.8.8", "169.254.169.254", 0) == 0;
+});
+EXO_TEST(adchbri_scope_public_hub_private_allowed, {
+	return ah_scope("8.8.8.8", "192.168.1.1", 1) == 1 && ah_scope("8.8.8.8", "127.0.0.1", 1) == 0
+		&& ah_scope("8.8.8.8", "169.254.169.254", 1) == 0;
+});
+EXO_TEST(adchbri_scope_private_hub, {
+	return ah_scope("10.0.0.1", "192.168.1.1", 0) == 1 && ah_scope("10.0.0.1", "9.9.9.9", 0) == 1
+		&& ah_scope("10.0.0.1", "127.0.0.1", 0) == 0;
+});
+EXO_TEST(adchbri_scope_local_hub, {
+	return ah_scope("127.0.0.1", "::1", 0) == 1 && ah_scope("127.0.0.1", "10.0.0.1", 0) == 1
+		&& ah_scope("127.0.0.1", "0.0.0.0", 0) == 0 && ah_scope("127.0.0.1", "224.0.0.1", 1) == 0;
+});
+EXO_TEST(adchbri_scope_unknown_hub, {
+	return ah_scope(NULL, "10.0.0.1", 0) == 0 && ah_scope(NULL, "9.9.9.9", 0) == 1;
+});

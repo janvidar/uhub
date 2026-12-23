@@ -576,3 +576,14 @@ EXO_TEST(seedurl_policy_destroy, {
 	seed_addr_policy_destroy(NULL);
 	return 1;
 });
+
+/* Ranges that lead back to an IPv4 or local address, or to nobody. */
+EXO_TEST(seedurl_addr_v6_special_denied, {
+	return seedurl_denied("::1") && seedurl_denied("::") && seedurl_denied("::127.0.0.1")
+		&& seedurl_denied("::ffff:0:7f00:1") && seedurl_denied("64:ff9b:1::7f00:1")
+		&& seedurl_denied("2001::1") && seedurl_denied("3fff::1") && seedurl_denied("5f00::1")
+		&& seedurl_denied("fec0::1");
+});
+EXO_TEST(seedurl_addr_v6_neighbours_allowed, {
+	return seedurl_allowed("2001:4860:4860::8888") && seedurl_allowed("2001:200::1") && seedurl_allowed("2a00::1");
+});

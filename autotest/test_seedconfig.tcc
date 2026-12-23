@@ -589,3 +589,4 @@ EXO_TEST(seedconfig_no_trailing_newline, {
 });
 
 EXO_TEARDOWN({ unlink(sc_test_file); return 1; });
+EXO_TEST(seedconfig_range_upload_per_user, { return sc_range("seed_max_upload_per_user", 0, 1024); });
