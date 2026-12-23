@@ -184,3 +184,15 @@ EXO_TEST(timer_shutdown, {
 	timer_stop();
 	return 1;
 });
+
+/* A timeout of the whole wheel or more would land in the slot being processed
+   and fire at once; it waits as long as the wheel can hold instead. */
+EXO_TEST(timer_longest_timeout_does_not_fire_early, {
+	int ok = timer_start();
+	timeout_queue_insert(g_queue, &g_events[0], g_max);
+	timeout_queue_insert(g_queue, &g_events[1], g_max + 7);
+	ok = ok && timeout_queue_process(g_queue, g_now + 1) == 0 && g_triggered == 0
+		&& timeout_queue_process(g_queue, g_now + g_max) == 2 && g_triggered == 2;
+	timer_stop();
+	return ok;
+});

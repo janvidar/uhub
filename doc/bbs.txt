@@ -132,7 +132,9 @@ refused, and it is told the horizon in advance so it knows its view of the
 board has a gap it cannot close. On a large board, set this to what you can
 afford to replay rather than to the age of the oldest entry you happen to hold.
 
-bbs_post_interval (default 60 seconds) rate-limits submission per session.
+bbs_post_interval (default 60 seconds) rate-limits submission: per nick for a
+registered user, per address (IPv6: per /64) for a guest, so that connecting
+again does not start over.
 Unrestricted users -- bots and unrestricted operators -- are not limited.
 bbs_max_subscriptions (default 8) bounds how many boards one session may hold
 at once.

@@ -255,10 +255,14 @@ struct ssl_context_handle* net_ssl_context_create(const char* tls_version, const
 	flags |= SSL_OP_CIPHER_SERVER_PREFERENCE;
 
 	/* Refuse client-initiated renegotiation (a DoS/again amplification vector).
-	 * TLS 1.3 has no renegotiation; this covers 1.2. Not defined on every
-	 * supported provider, so guard it. */
-#ifdef SSL_OP_NO_RENEGOTIATION
+	 * TLS 1.3 has no renegotiation; this covers 1.2. LibreSSL spells it
+	 * differently. A provider with neither must not be used unnoticed. */
+#if defined(SSL_OP_NO_RENEGOTIATION)
 	flags |= SSL_OP_NO_RENEGOTIATION;
+#elif defined(SSL_OP_NO_CLIENT_RENEGOTIATION)
+	flags |= SSL_OP_NO_CLIENT_RENEGOTIATION;
+#else
+#error "The TLS library offers no way to refuse client-initiated renegotiation."
 #endif
 
 	SSL_CTX_set_options(ctx->ssl, flags);

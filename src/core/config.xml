@@ -383,7 +383,7 @@
 		<check min="0" max="1048576" />
 		<short>Maximum concurrent connections allowed per IP address</short>
 		<description><![CDATA[
-			Limits how many connections a single IP address may hold at once, counting both connections still in the pre-login (probe) phase and logged-in users. This bounds connection-slot exhaustion from a single source (a flood of connections that never complete login, or are churned to keep every slot occupied).<br />
+			Limits how many connections a single IP address may hold at once, counting both connections still in the pre-login (probe) phase and logged-in users. IPv6 addresses are counted by /64 network, since whoever has one usually has them all. This bounds connection-slot exhaustion from a single source (a flood of connections that never complete login, or are churned to keep every slot occupied).<br />
 			If this is 0 the limit is disabled. Note that clients sharing one public IP (behind NAT) all count against the same limit, so pick a value that accommodates your largest expected shared address.
 		]]></description>
 		<syntax>0 = off</syntax>
@@ -820,6 +820,17 @@
 		<since>0.3.1</since>
 	</option>
 
+	<option name="flood_ctl_results" type="int" default="200">
+		<short>Max search results allowed in time interval</short>
+		<description><![CDATA[
+			Search results sent through the hub, that is, to users in passive mode. Clients send them on their own,
+			several for each search that matches their share, so this needs to be far higher than the other limits.
+			Results over the limit are dropped without telling the user.
+		]]></description>
+		<syntax>0 = off</syntax>
+		<since>0.9.0</since>
+	</option>
+
 	<option name="flood_ctl_extras" type="int" default="5">
 		<short>Max extra messages allowed in time interval</short>
 		<description><![CDATA[
@@ -895,22 +906,23 @@
 		<since>0.3.0</since>
 	</option>
 
-	<option name="tls_ciphersuite" type="string" default="ECDH+AESGCM:DH+AESGCM:ECDH+AES256:DH+AES256:ECDH+AES128:DH+AES:ECDH+3DES:DH+3DES:RSA+AESGCM:RSA+AES:RSA+3DES:!aNULL:!MD5:!DSS">
+	<option name="tls_ciphersuite" type="string" default="ECDH+AESGCM:DH+AESGCM:ECDH+AES256:DH+AES256:ECDH+AES128:DH+AES:!aNULL:!MD5:!DSS">
 		<short>List of TLS 1.2 (and earlier) ciphers to use</short>
 		<description><![CDATA[
 			This is a colon separated list of preferred ciphers in the OpenSSL format.
 			It only affects TLS 1.2 and earlier; the TLS 1.3 cipher suites are
 			configured separately with <code>tls_ciphersuites</code>.
+			The default leaves out 3DES and ciphers without forward secrecy, for which a stolen private key would open past sessions too.
 		]]></description>
 		<since>0.5.0</since>
 		<example><![CDATA[
 			<p>
 			High security with emphasis on forward secrecy:<br />
-			tls_ciphersuite = "ECDH+AESGCM:DH+AESGCM:ECDH+AES256:DH+AES256:ECDH+AES128:DH+AES:ECDH+3DES:DH+3DES:RSA+AESGCM:RSA+AES:RSA+3DES:!aNULL:!MD5:!DSS"
+			tls_ciphersuite = "ECDH+AESGCM:DH+AESGCM:ECDH+AES256:DH+AES256:ECDH+AES128:DH+AES:!aNULL:!MD5:!DSS"
 			</p>
 			<p>
 			Allow ChaCha20/Poly1305 which are secure, yet generally faster:<br />
-			tls_ciphersuite = "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES256-SHA384:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:DHE-RSA-AES128-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA256:AES256-SHA256:AES128-SHA:AES256-SHA"
+			tls_ciphersuite = "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES256-SHA384:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:DHE-RSA-AES128-SHA"
 			</p>
 		]]></example>
 	</option>

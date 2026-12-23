@@ -23,6 +23,7 @@
 #include "adc/adcconst.h"
 #include "adc/message.h"
 #include "core/bbs.h"
+#include "core/ipcount.h"
 #include "core/bbs_index.h"
 #include "core/config.h"
 #include "core/hub.h"
@@ -878,9 +879,10 @@ static void bbs_broadcast_entry(struct hub_info* hub, struct hub_user* author,
                                 struct bbs_board* board, const struct bbs_entry* entry)
 {
 	struct hub_user* user;
+	struct node* cursor;
 	int author_served = 0;
 
-	LIST_FOREACH(struct hub_user*, user, hub->users->list,
+	LIST_FOREACH_SAFE(struct hub_user*, user, hub->users->list, cursor,
 	{
 		struct bbs_subscription* sub = bbs_user_subscription(user, board);
 		if (!sub)
@@ -936,6 +938,74 @@ static int bbs_handle_withdraw(struct hub_info* hub, struct hub_user* user,
 	LOG_DEBUG("bbs: '%s' withdrew %s from board '%s'", user->id.nick, tth, board->name);
 	bbs_broadcast_entry(hub, user, board, &tombstone);
 	return 0;
+}
+
+/* The name the posting rate limit knows a user by, or "" if there is none. */
+static void bbs_poster_name(struct hub_user* user, char* out, size_t size)
+{
+	if (user_is_registered(user))
+	{
+		snprintf(out, size, "nick %s", user->id.nick);
+	}
+	else
+	{
+		/* A new nick and CID cost a guest nothing; an address does. */
+		struct ip_addr_encap net = ipcount_key(&user->id.addr);
+		if (net.af == AF_INET || net.af == AF_INET6)
+			snprintf(out, size, "addr %s", ip_convert_to_string(&net));
+		else
+			*out = '\0';
+	}
+}
+
+void bbs_posters_clear(struct hub_info* hub)
+{
+	if (!hub->bbs_posters)
+		return;
+	list_clear(hub->bbs_posters, hub_free_handle);
+	list_destroy(hub->bbs_posters);
+	hub->bbs_posters = NULL;
+}
+
+/* When that user last had a post accepted, or 0. Forgets those it no longer matters for. */
+static time_t bbs_poster_last(struct hub_info* hub, const char* who)
+{
+	struct bbs_poster* poster;
+	time_t last = 0;
+
+	if (!hub->bbs_posters)
+		return 0;
+	while ((poster = (struct bbs_poster*) list_get_first(hub->bbs_posters))
+		&& poster->when + hub->config->bbs_post_interval <= net_get_time())
+		list_remove_first(hub->bbs_posters, hub_free_handle);
+
+	LIST_FOREACH(struct bbs_poster*, poster, hub->bbs_posters,
+	{
+		if (strcasecmp(poster->who, who) == 0)
+			last = poster->when;
+	});
+	return last;
+}
+
+static void bbs_poster_remember(struct hub_info* hub, struct hub_user* user)
+{
+	struct bbs_poster* poster;
+
+	user->bbs_last_post = net_get_time();
+	if (hub->config->bbs_post_interval <= 0 || auth_cred_is_unrestricted(user->credentials))
+		return;
+
+	poster = (struct bbs_poster*) hub_malloc_zero(sizeof(struct bbs_poster));
+	bbs_poster_name(user, poster->who, sizeof(poster->who));
+	if (!*poster->who)
+	{
+		hub_free(poster);
+		return;
+	}
+	poster->when = user->bbs_last_post;
+	if (!hub->bbs_posters)
+		hub->bbs_posters = list_create();
+	list_append(hub->bbs_posters, poster);
 }
 
 int bbs_handle_post(struct hub_info* hub, struct hub_user* user, struct adc_message* cmd)
@@ -1042,8 +1112,13 @@ int bbs_handle_post(struct hub_info* hub, struct hub_user* user, struct adc_mess
 	/* The hub is the only place where posting can be refused. */
 	if (hub->config->bbs_post_interval > 0 && !auth_cred_is_unrestricted(user->credentials))
 	{
-		time_t wait = user->bbs_last_post + hub->config->bbs_post_interval - net_get_time();
-		if (user->bbs_last_post && wait > 0)
+		char who[sizeof(((struct bbs_poster*) 0)->who)];
+		time_t last;
+		time_t wait;
+		bbs_poster_name(user, who, sizeof(who));
+		last = MAX(user->bbs_last_post, *who ? bbs_poster_last(hub, who) : 0);
+		wait = last + hub->config->bbs_post_interval - net_get_time();
+		if (last && wait > 0)
 		{
 			char seconds[32];
 			snprintf(seconds, sizeof(seconds), "%d", (int) wait);
@@ -1099,7 +1174,7 @@ int bbs_handle_post(struct hub_info* hub, struct hub_user* user, struct adc_mess
 			goto done;
 	}
 
-	user->bbs_last_post = net_get_time();
+	bbs_poster_remember(hub, user);
 	LOG_DEBUG("bbs: '%s' posted %s to board '%s'", user->id.nick, entry.tth, board->name);
 
 	bbs_broadcast_entry(hub, user, board, &entry);

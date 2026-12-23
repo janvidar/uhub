@@ -21,6 +21,7 @@
 #include "uhub_limits.h"
 #include "util/log.h"
 #include "util/memory.h"
+#include "util/misc.h"
 #include "network/network.h"
 #include "network/notify.h"
 #include "core/auth.h"
@@ -33,6 +34,7 @@
 #ifndef WIN32
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <errno.h>
 #include <openssl/rand.h>
@@ -197,7 +199,9 @@ static int   g_worker_count = 0;
 static char  g_worker_secret[33] = {0};
 static char  g_worker_dir[80] = {0}; /* leaves room for "/wN.sock" in a sun_path */
 static pid_t* g_worker_pids = 0;
-static const int master_signals[] = { SIGTERM, SIGINT, SIGHUP, SIGCHLD, 0 };
+static pid_t g_master_pid = 0;
+static int   g_ready_pipe[2] = { -1, -1 }; /* a worker writes its index here once it serves clients */
+static const int master_signals[] = { SIGTERM, SIGINT, SIGHUP, SIGCHLD, SIGUSR1, 0 };
 
 static int resolve_worker_count(int configured)
 {
@@ -253,6 +257,29 @@ static void master_signal(int sig)
 	(void) sig;
 }
 
+/* Tell the service manager, if there is one, that the hub is up. Only the process
+   it started may do so (NotifyAccess=main). */
+static void notify_service_manager(void)
+{
+#ifdef SYSTEMD
+	sd_notifyf(0, "READY=1\n"
+	              "MAINPID=%lu", (unsigned long) getpid());
+#endif
+}
+
+/* In a worker: let the master know this one is up. SIGUSR1 only wakes it; the pipe
+   says which worker it was, since signals of the same kind are not counted. */
+static void worker_report_ready(void)
+{
+	unsigned short index = (unsigned short) g_worker_index;
+	if (g_ready_pipe[1] == -1)
+		return;
+	if (write(g_ready_pipe[1], &index, sizeof(index)) == (ssize_t) sizeof(index) && getppid() == g_master_pid)
+		kill(g_master_pid, SIGUSR1);
+	close(g_ready_pipe[1]);
+	g_ready_pipe[1] = -1;
+}
+
 static pid_t spawn_worker(int index, int count);
 
 int main_loop(); /* forward */
@@ -268,6 +295,8 @@ static int run_master(int n)
 	int stop = 0;
 	int i;
 	int failed = 0;
+	int ready = 0;       /* workers that have started, and ... */
+	char* is_ready;      /* ... which ones */
 
 	if (read_config(arg_config, &cfg, !arg_have_config) == -1)
 		return -1;
@@ -302,6 +331,20 @@ static int run_master(int n)
 	g_worker_pids = (pid_t*) hub_malloc_zero((size_t) n * sizeof(pid_t));
 	if (!g_worker_pids)
 		return -1;
+
+	if (pipe(g_ready_pipe) == -1)
+	{
+		LOG_FATAL("Unable to create a pipe for the workers: %s", strerror(errno));
+		hub_free(g_worker_pids);
+		g_worker_pids = 0;
+		rmdir(dir);
+		return -1;
+	}
+	for (i = 0; i < 2; i++)
+		fcntl(g_ready_pipe[i], F_SETFD, FD_CLOEXEC);
+	fcntl(g_ready_pipe[0], F_SETFL, O_NONBLOCK);
+	is_ready = (char*) hub_malloc_zero((size_t) n);
+	g_master_pid = getpid();
 
 	memset(&act, 0, sizeof(act));
 	act.sa_handler = master_signal;
@@ -358,6 +401,22 @@ static int run_master(int n)
 		{
 			stop = 1;
 		}
+		else if (sig == SIGUSR1)
+		{
+			unsigned short index;
+			while (read(g_ready_pipe[0], &index, sizeof(index)) == (ssize_t) sizeof(index))
+			{
+				/* A worker that replaces another reports again. */
+				if (index >= n || is_ready[index])
+					continue;
+				is_ready[index] = 1;
+				if (++ready == n)
+				{
+					LOG_INFO("All %d workers are up", n);
+					notify_service_manager();
+				}
+			}
+		}
 		else if (sig == SIGHUP)
 		{
 			/* The workers re-read the configuration, each for itself. The
@@ -382,6 +441,9 @@ static int run_master(int n)
 
 	hub_free(g_worker_pids);
 	g_worker_pids = 0;
+	hub_free(is_ready);
+	close(g_ready_pipe[0]);
+	close(g_ready_pipe[1]);
 	rmdir(dir);
 	return failed ? 1 : 0;
 }
@@ -402,6 +464,8 @@ static pid_t spawn_worker(int index, int count)
 		sigemptyset(&set);
 		sigaddset(&set, SIGCHLD);
 		sigprocmask(SIG_UNBLOCK, &set, NULL);
+		close(g_ready_pipe[0]);
+		g_ready_pipe[0] = -1;
 		g_worker_index = index;
 		g_worker_count = count;
 		exit(main_loop());
@@ -485,15 +549,6 @@ int main_loop()
 			}
 #if !defined(WIN32)
 			setup_signal_handlers(hub);
-#ifdef SYSTEMD
-                        /* Notify the service manager that this daemon has
-                         * been successfully initialized and shall enter the
-                         * main loop.
-                         */
-                        sd_notifyf(0, "READY=1\n"
-                                      "MAINPID=%lu", (unsigned long) getpid());
-#endif /* SYSTEMD */
-
 #endif /* ! WIN32 */
 			announce_pending = 1;
 		}
@@ -509,6 +564,13 @@ int main_loop()
 		 * SIGHUP config reloads). command_info is built by hub_set_variables. */
 		if (announce_pending)
 		{
+#ifndef WIN32
+			/* Listening, with plugins and boards in place: the hub is up. */
+			if (!failed && g_worker_index >= 0)
+				worker_report_ready();
+			else if (!failed)
+				notify_service_manager();
+#endif
 			regserver_announce(hub);
 			announce_pending = 0;
 		}
@@ -872,10 +934,13 @@ int pidfile_create()
 {
 	if (arg_pid)
 	{
-		FILE* pidfile = fopen(arg_pid, "w");
-	        if (!pidfile)
+		int fd = file_open_as_root(arg_pid, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		FILE* pidfile = (fd == -1) ? NULL : fdopen(fd, "w");
+		if (!pidfile)
 		{
-			LOG_FATAL("Unable to write pid file: %s\n", arg_pid);
+			LOG_FATAL("Unable to write pid file %s: %s", arg_pid, strerror(errno));
+			if (fd != -1)
+				close(fd);
 			return -1;
 		}
 
@@ -929,13 +994,21 @@ int main(int argc, char** argv)
 		}
 		else if (ret == 0)
 		{
-			/* child process - detach from TTY */
-			fclose(stdin);
-			fclose(stdout);
-			fclose(stderr);
-			close(0);
-			close(1);
-			close(2);
+			/* child process - detach from TTY. The descriptors stay taken: a
+			   socket or a database that got number 1 or 2 would receive whatever
+			   is printed to stdout or stderr. */
+			int fd = open("/dev/null", O_RDWR);
+			if (fd == -1)
+			{
+				LOG_FATAL("Unable to open /dev/null: %s", strerror(errno));
+				return -1;
+			}
+			fflush(stdout);
+			dup2(fd, 0);
+			dup2(fd, 1);
+			dup2(fd, 2);
+			if (fd > 2)
+				close(fd);
 		}
 		else
 		{

@@ -722,13 +722,15 @@ int acl_is_ip_nat_override(struct acl_handle* handle, const char* ip_address)
  * The challenge consists of:
  * - the hub's session entropy (from hub->hub_secret)
  * - the client's time connected, SID and socket descriptor.
+ * - the connection's id, which is never reused: without it the others can all
+ *   repeat, and a response seen once could be used again.
  *
  * The challenge will be the same every time called for the
  * exact same user.
  */
 const char* acl_password_generate_challenge(struct hub_info* hub, struct hub_user* user)
 {
-	char buf[sizeof(hub->hub_secret) + 12];
+	char buf[sizeof(hub->hub_secret) + 12 + sizeof(user->connection_id)];
 	uint64_t tiger_res[3];
 	static char tiger_buf[MAX_CID_LEN+1];
 
@@ -754,6 +756,10 @@ const char* acl_password_generate_challenge(struct hub_info* hub, struct hub_use
 	uint32_t sfd = user->connection ? (uint32_t) net_con_get_sd(user->connection) : 0;
 	memcpy(buf + offset, &sfd, sizeof(sfd));
 	offset += sizeof(sfd);
+
+	/* Add connection ID (8 bytes) */
+	memcpy(buf + offset, &user->connection_id, sizeof(user->connection_id));
+	offset += sizeof(user->connection_id);
 
 	tiger((uint64_t*) buf, offset, (uint64_t*) tiger_res);
 	base32_encode((unsigned char*) tiger_res, TIGERSIZE, tiger_buf);

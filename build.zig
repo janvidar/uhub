@@ -162,6 +162,7 @@ const tcc_sources = [_][]const u8{
     "test_hub.tcc",
     "test_hub_policy.tcc",
     "test_inf.tcc",
+    "test_ipcount.tcc",
     "test_ipfilter.tcc",
     "test_keepalive.tcc",
     "test_link.tcc",

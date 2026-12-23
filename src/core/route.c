@@ -249,7 +249,10 @@ int route_message(struct hub_info* hub, struct hub_user* u, struct adc_message* 
 			if (target)
 			{
 				route_to_user(hub, target, route_rtf0_variant(target, rich, plain));
-				route_to_user(hub, u, route_rtf0_variant(u, rich, plain));
+				/* The echo. A user on a linked hub has had it there: sent back
+				   over the link it would look like a forged message. */
+				if (!user_is_remote(u))
+					route_to_user(hub, u, route_rtf0_variant(u, rich, plain));
 			}
 			break;
 
@@ -423,8 +426,11 @@ int route_flush_pipeline(struct hub_info* hub, struct hub_user* u)
 static int route_to_all_ex(struct hub_info* hub, struct adc_message* rich, struct adc_message* plain) /* iterate users */
 {
 	struct hub_user* user;
+	struct node* cursor;
 	hub->metrics.broadcasts++;
-	LIST_FOREACH(struct hub_user*, user, hub->users->list,
+	/* A recipient that cannot keep up is dropped, and while the hub is shutting
+	   down that takes it off the list at once. */
+	LIST_FOREACH_SAFE(struct hub_user*, user, hub->users->list, cursor,
 	{
 		route_to_user(hub, user, route_rtf0_variant(user, rich, plain));
 	});
@@ -467,9 +473,10 @@ static int route_to_subscribers_ex(struct hub_info* hub, struct adc_message* com
 	char* tmp;
 
 	struct hub_user* user;
+	struct node* cursor;
 	size_t matched = 0;
 	hub->metrics.feature_casts++;
-	LIST_FOREACH(struct hub_user*, user, hub->users->list,
+	LIST_FOREACH_SAFE(struct hub_user*, user, hub->users->list, cursor,
 	{
 		if (user->feature_cast)
 		{

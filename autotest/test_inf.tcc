@@ -898,3 +898,31 @@ EXO_TEST(inf_update_fits_normal,   { return inf_update_fits(500, 500, 4096) == 1
 EXO_TEST(inf_update_fits_largest,  { return inf_update_fits(4000, 4000, 4096) == 1; });
 EXO_TEST(inf_update_too_large,     { return inf_update_fits(5000, 4000, 4096) == 0; });
 EXO_TEST(inf_update_follows_config, { return inf_update_fits(20000, 20000, 32768) == 1; });
+
+/* A second SU is dropped before it is looked at: the hub strips ADCS from the
+   first, and other clients might have read the second. */
+EXO_TEST(inf_duplicate_su_dropped, {
+	const char* line = "BINF AAAB SUTCP4 SUADCS\n";
+	struct adc_message* msg;
+	int ok;
+	inf_reset();
+	msg = adc_msg_parse_verify(inf_user, line, strlen(line));
+	if (!msg)
+		return 0;
+	hub_handle_info_common(inf_user, msg);
+	ok = !strcmp(msg->cache, "BINF AAAB SUTCP4\n");
+	adc_msg_free(msg);
+	user_clear_feature_cast_support(inf_user);
+	return ok;
+});
+
+/* The password challenge differs per connection, even when SID, address and
+   time are all the same as for an earlier one. */
+EXO_TEST(inf_challenge_differs_per_connection, {
+	char first[64];
+	inf_reset();
+	inf_user->connection_id = 1;
+	snprintf(first, sizeof(first), "%s", acl_password_generate_challenge(inf_hub, inf_user));
+	inf_user->connection_id = 2;
+	return strcmp(first, acl_password_generate_challenge(inf_hub, inf_user)) != 0;
+});

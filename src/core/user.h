@@ -133,7 +133,7 @@ struct hub_user
 	time_t tm_connected;			   /** Wall-clock time (unix epoch) the connection was accepted */
 	struct linked_list *feature_cast;  /** Features supported by feature cast */
 	struct linked_list *bbs_subs;      /** BBS0: struct bbs_subscription*, one per subscribed board. NULL until the first HBBL. */
-	time_t bbs_last_post;              /** BBS0: when this session last had a post accepted, for the posting rate limit. */
+	time_t bbs_last_post;              /** BBS0: when this session last had a post accepted, for the posting rate limit (see also bbs_poster). */
 	time_t history_since;              /** HIS0: the HT of the login INF -- the hub time this client has read main chat up to -- or 0 for none. */
 	struct adc_message *info;		   /** ADC 'INF' message (broadcasted to everyone joining the hub) */
 	struct hub_info *hub;			   /** The hub instance this user belong to */
@@ -150,6 +150,7 @@ struct hub_user
 	struct flood_control flood_search;
 	struct flood_control flood_update;
 	struct flood_control flood_extras;
+	struct flood_control flood_results;
 
 	/* Master-slave auth (auth_proxy): while a login is being proxied to the
 	   master, the BINF is held here and resumed when the master's reply

@@ -302,3 +302,25 @@ EXO_TEST(connect_dns_cancel_races, {
 
 	return dns_stress_count == N / 2;
 });
+
+/* The first of two results delivered together cancels the other lookup: that
+   one must not be delivered after all, its owner may be gone. */
+static struct net_dns_job* dns_pair[2];
+static int dns_pair_calls;
+static int dns_pair_cb(struct net_dns_job* job, const struct net_dns_result* result)
+{
+	(void) result;
+	dns_pair_calls++;
+	net_dns_job_cancel(job == dns_pair[0] ? dns_pair[1] : dns_pair[0]);
+	return 1;
+}
+
+EXO_TEST(connect_dns_cancel_in_same_batch, {
+	dns_pair_calls = 0;
+	dns_pair[0] = net_dns_gethostbyname("127.0.0.1", AF_INET, dns_pair_cb, 0);
+	dns_pair[1] = net_dns_gethostbyname("127.0.0.2", AF_INET, dns_pair_cb, 0);
+	net_dns_wait_idle();
+	net_dns_process();
+	net_dns_process();
+	return dns_pair_calls == 1;
+});

@@ -225,6 +225,18 @@ extern int adc_msg_add_timestamp(struct adc_message* cmd, time_t timestamp);
 extern int adc_msg_remove_timestamp(struct adc_message* cmd);
 
 /**
+ * Remove empty arguments (two spaces in a row, or one at the end). With unique
+ * set, also remove every named argument that repeats an earlier one, so that all
+ * who read the message see the same value -- except for the names listed in keep
+ * ("NIID"), for a caller that wants to refuse those itself.
+ *
+ * Not for MSG, whose first argument is text.
+ *
+ * @return the number of arguments removed.
+ */
+extern int adc_msg_clean_arguments(struct adc_message* cmd, int unique, const char* keep);
+
+/**
  * Remove the flags that mark a MSG as replayed from history (HIS0: "HI", "NI"
  * and "ID"). Only the hub says those, so they are taken out of any message a
  * client or a linked hub sends. The text itself is never touched, even where it

@@ -13,7 +13,7 @@
  * GNU General Public License for more details.
  *
  * You should have received a copy of the GNU General Public License
- * along wtimeout_evtith this program.  If not, see <https://www.gnu.org/licenses/>.
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  *
  */
 
@@ -189,7 +189,14 @@ static void timeout_queue_remove_locked(struct timeout_queue* t, struct timeout_
 void timeout_queue_insert(struct timeout_queue* t, struct timeout_evt* evt, size_t seconds)
 {
 	struct timeout_evt* first;
-	size_t pos = ((t->last + seconds) % t->max);
+	size_t pos;
+
+	/* A timer as long as the wheel would land in the slot being processed now,
+	   and fire at once. */
+	if (seconds >= t->max)
+		seconds = t->max - 1;
+
+	pos = ((t->last + seconds) % t->max);
 	evt->timestamp = t->last + seconds;
 	evt->next = 0;
 

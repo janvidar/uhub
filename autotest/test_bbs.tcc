@@ -1173,3 +1173,17 @@ EXO_TEST(bbs_reload_disabled_drops_subscriptions, {
 	bh->bbs = handle;
 	return ok && list_size(bu_guest->bbs_subs) == 0;
 });
+
+/* The posting limit follows the user, not the session: reconnecting does not
+   start it over. */
+EXO_TEST(bbs_post_rate_limit_survives_reconnect, {
+	int ok;
+	if (!(bbs_fresh() && bbs_talk()))
+		return 0;
+	bh->config->bbs_post_interval = 60;
+	ok = bbs_hbbp(bu_reg, "HBBP TR" BBS_TTH_P " SI1 BDtalk\n") == 0;
+	bu_reg->bbs_last_post = 0; /* as in the user struct of a new session */
+	ok = ok && bbs_hbbp(bu_reg, "HBBP TR" BBS_TTH_Q " SI1 BDtalk\n") == -1;
+	bbs_posters_clear(bh);
+	return ok;
+});

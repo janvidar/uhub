@@ -870,3 +870,33 @@ EXO_TEST(ip_loopback_mapped, {
 	((unsigned char*) &a.internal_ip_data.in6)[12] = 10;
 	return !ip_is_loopback(&a) && !ip_is_loopback(NULL);
 });
+
+/* -- address scope ------------------------------------------------------- */
+
+static enum ip_scope scope_of(const char* text)
+{
+	struct ip_addr_encap addr;
+	memset(&addr, 0, sizeof(addr));
+	return ip_convert_to_binary(text, &addr) == -1 ? (enum ip_scope) -1 : ip_get_scope(&addr);
+}
+
+EXO_TEST(ip_scope_none, {
+	return scope_of("0.0.0.0") == IP_SCOPE_NONE && scope_of("224.0.0.1") == IP_SCOPE_NONE
+		&& scope_of("255.255.255.255") == IP_SCOPE_NONE && scope_of("::") == IP_SCOPE_NONE
+		&& scope_of("ff02::1") == IP_SCOPE_NONE && ip_get_scope(NULL) == IP_SCOPE_NONE;
+});
+EXO_TEST(ip_scope_loopback, {
+	return scope_of("127.0.0.1") == IP_SCOPE_LOOPBACK && scope_of("127.9.9.9") == IP_SCOPE_LOOPBACK
+		&& scope_of("::1") == IP_SCOPE_LOOPBACK && scope_of("::ffff:127.0.0.1") == IP_SCOPE_LOOPBACK;
+});
+EXO_TEST(ip_scope_link, { return scope_of("169.254.169.254") == IP_SCOPE_LINK && scope_of("fe80::1") == IP_SCOPE_LINK; });
+EXO_TEST(ip_scope_private, {
+	return scope_of("10.1.2.3") == IP_SCOPE_PRIVATE && scope_of("172.16.0.1") == IP_SCOPE_PRIVATE
+		&& scope_of("172.31.255.255") == IP_SCOPE_PRIVATE && scope_of("192.168.1.1") == IP_SCOPE_PRIVATE
+		&& scope_of("100.64.0.1") == IP_SCOPE_PRIVATE && scope_of("fd00::1") == IP_SCOPE_PRIVATE
+		&& scope_of("64:ff9b::c0a8:101") == IP_SCOPE_PRIVATE && scope_of("2002:c0a8:101::1") == IP_SCOPE_PRIVATE;
+});
+EXO_TEST(ip_scope_global, {
+	return scope_of("8.8.8.8") == IP_SCOPE_GLOBAL && scope_of("172.32.0.1") == IP_SCOPE_GLOBAL
+		&& scope_of("100.128.0.1") == IP_SCOPE_GLOBAL && scope_of("2001:4860::1") == IP_SCOPE_GLOBAL;
+});

@@ -48,6 +48,14 @@ static plugin_st hp_on_private(struct plugin_handle* p, struct plugin_user* from
 	return hp_answer;
 }
 
+static int hp_search;
+static plugin_st hp_on_search(struct plugin_handle* p, struct plugin_user* from, const char* data)
+{
+	(void) p; (void) from; (void) data;
+	hp_search++;
+	return st_default;
+}
+
 static plugin_st hp_on_connect(struct plugin_handle* p, struct plugin_user* from, struct plugin_user* to)
 {
 	(void) p; (void) from; (void) to;
@@ -83,6 +91,7 @@ EXO_SETUP({
 	hp_hub->plugins = (struct uhub_plugins*) hub_malloc_zero(sizeof(struct uhub_plugins));
 	hp_hub->plugins->loaded = list_create();
 	hp_plugin.funcs.on_chat_msg = hp_on_chat;
+	hp_plugin.funcs.on_search = hp_on_search;
 	hp_plugin.funcs.on_private_msg = hp_on_private;
 	hp_plugin.funcs.on_p2p_connect = hp_on_connect;
 	hp_plugin.funcs.on_p2p_revconnect = hp_on_revconnect;
@@ -199,13 +208,12 @@ EXO_TEST(policy_no_connect_broadcast, {
 /* Before login neither the plugin nor the target hears of it. */
 EXO_TEST(policy_connect_needs_login, {
 	const char* line = "DNAT AAAB AAAC ADC/1.0 1234 tok";
-	int ret;
 	hp_say(st_default, "BMSG AAAB hello");
 	tu_queue_clear(hp_to);
 	hp_from->state = state_identify;
-	ret = hub_handle_message(hp_hub, hp_from, line, strlen(line));
+	hub_handle_message(hp_hub, hp_from, line, strlen(line));
 	hp_from->state = state_normal;
-	return ret == -1 && hp_connect == 0 && tu_queue_count(hp_to) == 0;
+	return hp_connect == 0 && tu_queue_count(hp_to) == 0;
 });
 
 /* -- what only a hub may say --------------------------------------------- */
@@ -244,4 +252,52 @@ EXO_TEST(policy_status_broadcast, {
 EXO_TEST(policy_unknown_relayed, {
 	return hp_say(st_default, "DXYZ AAAB AAAC x") && hp_say(st_default, "EXYZ AAAB AAAC x")
 		&& hp_say(st_default, "BXYZ AAAB x") && hp_say(st_default, "FXYZ AAAB +TCP4 x");
+});
+
+/* -- before login, and limits -------------------------------------------- */
+
+#define HP_TTH "LWPNACQDBZRYXW3VHJVCJ64QBZNGHOHHHZWCLNQ"
+
+/* A user who has not logged in reaches neither the others nor a plugin. */
+static int hp_early(const char* line)
+{
+	hp_say(st_default, "BMSG AAAB x");
+	tu_queue_clear(hp_to);
+	hp_chat = hp_private = hp_connect = hp_search = 0;
+	hp_from->state = state_identify;
+	hub_handle_message(hp_hub, hp_from, line, strlen(line));
+	hp_from->state = state_normal;
+	return tu_queue_count(hp_to) == 0 && !hp_chat && !hp_private && !hp_connect && !hp_search;
+}
+
+EXO_TEST(policy_early_search_refused, { return hp_early("BSCH AAAB ANfoo"); });
+EXO_TEST(policy_early_chat_refused,   { return hp_early("BMSG AAAB hello"); });
+EXO_TEST(policy_early_ctm_refused,    { return hp_early("DCTM AAAB AAAC ADC/1.0 1234 tok"); });
+
+/* Empty arguments do not go out to the others. */
+EXO_TEST(policy_search_empty_argument_removed, {
+	return hp_say(st_default, "BSCH AAAB ANfoo  TO1 ") && tu_queue_has(hp_to, "BSCH AAAB ANfoo TO1\n");
+});
+
+/* Search results over the limit are dropped, without a word and without
+   disconnecting anybody; the window ends when it would have. */
+EXO_TEST(policy_result_flood, {
+	const char* line = "DRES AAAB AAAC SI1 SL1 FNa TR" HP_TTH;
+	int sent = 0;
+	int i;
+	hp_hub->config->flood_ctl_interval = 60;
+	hp_hub->config->flood_ctl_results = 3;
+	flood_control_reset(&hp_from->flood_results);
+	hp_say(st_default, "BMSG AAAB x");
+	tu_queue_clear(hp_from);
+	for (i = 0; i < 10; i++)
+	{
+		tu_queue_clear(hp_to);
+		if (hub_handle_message(hp_hub, hp_from, line, strlen(line)) == -1)
+			sent = -100;
+		sent += (int) tu_queue_count(hp_to);
+	}
+	hp_hub->config->flood_ctl_interval = 0;
+	flood_control_reset(&hp_from->flood_results);
+	return sent == 3 && tu_queue_count(hp_from) == 0;
 });

@@ -814,6 +814,64 @@ char* adc_msg_get_named_argument(struct adc_message* cmd, const char prefix_[2])
 }
 
 
+int adc_msg_clean_arguments(struct adc_message* cmd, int unique, const char* keep)
+{
+	unsigned char seen[65536 / 8];
+	int offset = adc_msg_get_arg_offset(cmd);
+	int removed = 0;
+	char* in;
+	char* out;
+	char* end;
+
+	if (offset < 0 || (size_t) offset >= cmd->length)
+		return 0;
+
+	memset(seen, 0, sizeof(seen));
+	adc_msg_unterminate(cmd);
+	end = &cmd->cache[cmd->length];
+	in = out = &cmd->cache[offset];
+
+	/* Each argument is taken together with the space in front of it. */
+	while (in < end && *in == ' ')
+	{
+		char* next = memchr(in + 1, ' ', (size_t) (end - (in + 1)));
+		size_t len = (size_t) ((next ? next : end) - in);
+		int drop = (len == 1);
+
+		if (unique && len >= 3)
+		{
+			unsigned int name = ((unsigned int) (unsigned char) in[1] << 8) | (unsigned char) in[2];
+			const char* k;
+			int kept = 0;
+			for (k = keep; k[0] && k[1]; k += 2)
+				kept |= (k[0] == in[1] && k[1] == in[2]);
+			drop = !kept && (seen[name / 8] & (1 << (name % 8)));
+			seen[name / 8] |= (unsigned char) (1 << (name % 8));
+		}
+
+		if (drop)
+		{
+			removed++;
+		}
+		else
+		{
+			memmove(out, in, len);
+			out += len;
+		}
+		in += len;
+	}
+
+	if (removed)
+	{
+		memmove(out, in, (size_t) (end - in)); /* nothing, for a well-formed message */
+		out += end - in;
+		*out = '\0';
+		adc_msg_set_length(cmd, (size_t) (out - cmd->cache));
+	}
+	adc_msg_terminate(cmd);
+	return removed;
+}
+
 int adc_msg_replace_named_argument(struct adc_message* cmd, const char prefix[2], const char* string)
 {
 	ADC_MSG_ASSERT(cmd);

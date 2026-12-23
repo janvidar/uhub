@@ -237,8 +237,10 @@ static void probe_net_event(struct net_connection* con, int events, void *arg)
 				if (metrics_http_wanted(probe->hub))
 				{
 					LOG_TRACE("Probed HTTP connection - serving metrics / redirect (%s)", ip_convert_to_string(&probe->addr));
-					metrics_handle_connection(probe->hub, probe->connection, &probe->addr);
+					/* The per-IP connection slot goes with it, as for a user. */
+					metrics_handle_connection(probe->hub, probe->connection, &probe->addr, probe->counted);
 					probe->connection = 0;
+					probe->counted = 0;
 					/* See the ADC branch. */
 					net_con_callback(con, NET_EVENT_READ);
 					probe_destroy(probe);
@@ -282,7 +284,7 @@ void probe_destroy(struct hub_probe* probe)
 {
 	LOG_TRACE("probe_destroy(): %p (connection=%p)", probe, probe->connection);
 	/* Release the per-IP slot unless it was transferred to a user (which then
-	   owns it). Also covers the link/metrics handoffs, which do not track. */
+	   owns it). Also covers the link handoff, which does not track. */
 	if (probe->counted)
 	{
 		ipcount_decrement(probe->hub->ipcount, &probe->addr);

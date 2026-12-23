@@ -76,10 +76,10 @@
 #define TIMEOUT_KEEPALIVE 10
 
 /*
- * Size of the network timeout wheel, in seconds. Timeout events are hashed into
- * the wheel by (timestamp % TIMEOUT_QUEUE_MAX), so this must be at least as
- * large as the longest timeout scheduled above (currently TIMEOUT_SENDQ); a
- * timeout longer than this would alias onto an earlier slot.
+ * The longest network timeout, in seconds. Timeout events are hashed into a wheel
+ * with one slot for each of these seconds and one for the current second, so
+ * this must be at least as large as the longest timeout scheduled above
+ * (currently TIMEOUT_SENDQ); a longer timeout is cut down to this.
  */
 #define TIMEOUT_QUEUE_MAX 120
 

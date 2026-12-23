@@ -83,8 +83,6 @@ struct net_dns_result
 	int error; // set if the lookup failed outright (delivered as a NULL result)
 };
 
-static struct net_dns_result* find_and_remove_result(struct net_dns_job* job);
-
 static void free_job(struct net_dns_job* job)
 {
 	if (job)
@@ -121,6 +119,7 @@ struct net_dns_subsystem
 {
 	struct linked_list* queue;   // jobs waiting to be picked up by a worker
 	struct linked_list* results; // results awaiting delivery to their callback
+	struct linked_list* ready;   // the batch being delivered; event-loop thread only
 	uhub_mutex_t mutex;
 	uhub_cond_t work_cond;
 	uhub_cond_t done_cond;
@@ -145,6 +144,7 @@ void net_dns_initialize()
 	g_dns = (struct net_dns_subsystem*) hub_malloc_zero(sizeof(struct net_dns_subsystem));
 	g_dns->queue = list_create();
 	g_dns->results = list_create();
+	g_dns->ready = list_create();
 	uhub_mutex_init(&g_dns->mutex);
 	uhub_cond_init(&g_dns->work_cond);
 	uhub_cond_init(&g_dns->done_cond);
@@ -212,9 +212,11 @@ void net_dns_destroy()
 	// Jobs still queued never ran; results were resolved but never delivered.
 	list_clear(g_dns->queue, &free_job_handle);
 	list_clear(g_dns->results, &free_result_handle);
+	list_clear(g_dns->ready, &free_result_handle);
 
 	list_destroy(g_dns->queue);
 	list_destroy(g_dns->results);
+	list_destroy(g_dns->ready);
 	uhub_cond_destroy(&g_dns->work_cond);
 	uhub_cond_destroy(&g_dns->done_cond);
 	uhub_mutex_destroy(&g_dns->mutex);
@@ -226,7 +228,6 @@ void net_dns_destroy()
 void net_dns_process()
 {
 	struct net_dns_result* result;
-	struct linked_list* ready = list_create();
 
 	uhub_mutex_lock(&g_dns->mutex);
 	LOG_TRACE("net_dns_process(): queue=%d, results=%d", (int) list_size(g_dns->queue), (int) list_size(g_dns->results));
@@ -236,21 +237,24 @@ void net_dns_process()
 	LIST_FOREACH(struct net_dns_result*, result, g_dns->results,
 	{
 		if (result->job && result->job->callback)
-			list_append(ready, result);
+			list_append(g_dns->ready, result);
 	});
 
-	LIST_FOREACH(struct net_dns_result*, result, ready,
+	LIST_FOREACH(struct net_dns_result*, result, g_dns->ready,
 	{
 		list_remove(g_dns->results, result);
 	});
 	uhub_mutex_unlock(&g_dns->mutex);
 
 	// Deliver callbacks without holding the lock, so a callback is free to
-	// start a new lookup (or cancel one) without deadlocking.
-	LIST_FOREACH(struct net_dns_result*, result, ready,
+	// start a new lookup (or cancel one) without deadlocking. Each result leaves
+	// the batch before its callback runs, so that cancelling another job of the
+	// same batch from there finds it, and it is not delivered after all.
+	while (g_dns && (result = (struct net_dns_result*) list_get_first(g_dns->ready)))
 	{
 		struct net_dns_job* job = result->job;
 		const struct net_dns_result* delivered = result->error ? NULL : result;
+		list_remove_first(g_dns->ready, NULL);
 		DNS_LOG_LOOKUP_TIME(job);
 		if (job->callback(job, delivered))
 		{
@@ -264,10 +268,7 @@ void net_dns_process()
 		 * the result synchronously (e.g. net_con_connect_dns_callback frees it
 		 * via net_connect_destroy when a connect completes/fails synchronously),
 		 * so any access after the call would be a use-after-free / double-free. */
-	});
-
-	list_clear(ready, NULL); // free the nodes only; results were freed above
-	list_destroy(ready);
+	}
 }
 
 // Perform the (blocking) name resolution for a job. Runs on a worker thread
@@ -423,14 +424,14 @@ extern struct net_dns_job* net_dns_gethostbyname(const char* host, int af, net_d
 
 
 // NOTE: mutex must be locked first!
-static struct net_dns_result* find_and_remove_result(struct net_dns_job* job)
+static struct net_dns_result* find_and_remove_result(struct linked_list* list, struct net_dns_job* job)
 {
 	struct net_dns_result* it;
-	LIST_FOREACH(struct net_dns_result*, it, g_dns->results,
+	LIST_FOREACH(struct net_dns_result*, it, list,
 	{
 		if (it->job == job)
 		{
-			list_remove(g_dns->results, it);
+			list_remove(list, it);
 			return it;
 		}
 	});
@@ -467,7 +468,7 @@ extern int net_dns_job_cancel(struct net_dns_job* job)
 		job->cancelled = 1;
 		retval = 1;
 	}
-	else if ((res = find_and_remove_result(job)))
+	else if ((res = find_and_remove_result(g_dns->results, job)) || (res = find_and_remove_result(g_dns->ready, job)))
 	{
 		// job already finished - drop the undelivered result.
 		net_dns_result_free(res);
@@ -484,7 +485,7 @@ extern struct net_dns_result* net_dns_job_sync_wait(struct net_dns_job* job)
 	// result. Removing the result here prevents net_dns_process() from
 	// delivering it to a callback.
 	uhub_mutex_lock(&g_dns->mutex);
-	while ((res = find_and_remove_result(job)) == NULL)
+	while ((res = find_and_remove_result(g_dns->results, job)) == NULL)
 		uhub_cond_wait(&g_dns->done_cond, &g_dns->mutex);
 	res->job = NULL;
 	free_job(job);

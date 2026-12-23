@@ -87,6 +87,20 @@ struct bbs_handle
 };
 
 /**
+ * Who had a post accepted within the last bbs_post_interval seconds: a guest by
+ * address, a registered user by nick. Kept apart from the session, or connecting
+ * again would be a way around the limit.
+ */
+struct bbs_poster
+{
+	char who[MAX_NICK_LEN + 64];
+	time_t when;
+};
+
+/** Forget them all. For when the hub shuts down. */
+extern void bbs_posters_clear(struct hub_info* hub);
+
+/**
  * The oldest timestamp the hub will replay on a board -- the "OT" of the board
  * descriptor.
  *

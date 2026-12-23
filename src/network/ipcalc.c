@@ -395,6 +395,53 @@ int ip_is_loopback(const struct ip_addr_encap* addr)
 	return 0;
 }
 
+static enum ip_scope ip4_scope(const unsigned char* b)
+{
+	if (b[0] == 0 || b[0] >= 224)
+		return IP_SCOPE_NONE;
+	if (b[0] == 127)
+		return IP_SCOPE_LOOPBACK;
+	if (b[0] == 169 && b[1] == 254)
+		return IP_SCOPE_LINK;
+	if (b[0] == 10 || (b[0] == 172 && (b[1] & 0xf0) == 16) || (b[0] == 192 && b[1] == 168) ||
+	    (b[0] == 100 && (b[1] & 0xc0) == 64) || (b[0] == 198 && (b[1] & 0xfe) == 18))
+		return IP_SCOPE_PRIVATE;
+	return IP_SCOPE_GLOBAL;
+}
+
+enum ip_scope ip_get_scope(const struct ip_addr_encap* addr)
+{
+	static const unsigned char zero[12] = { 0, };
+	static const unsigned char mapped[12] = { 0,0,0,0, 0,0,0,0, 0,0,0xff,0xff };
+	static const unsigned char nat64[12] = { 0,0x64,0xff,0x9b, 0,0,0,0, 0,0,0,0 };
+	const unsigned char* b;
+
+	if (!addr)
+		return IP_SCOPE_NONE;
+
+	if (addr->af == AF_INET)
+		return ip4_scope((const unsigned char*) &addr->internal_ip_data.in);
+
+	if (addr->af != AF_INET6)
+		return IP_SCOPE_NONE;
+
+	b = (const unsigned char*) &addr->internal_ip_data.in6;
+
+	if (ip_is_loopback(addr))
+		return IP_SCOPE_LOOPBACK;
+	if (!memcmp(b, mapped, 12) || !memcmp(b, nat64, 12))
+		return ip4_scope(&b[12]);
+	if (!memcmp(b, zero, 12) || b[0] == 0xff)
+		return IP_SCOPE_NONE;
+	if (b[0] == 0x20 && b[1] == 0x02)
+		return ip4_scope(&b[2]);
+	if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80)
+		return IP_SCOPE_LINK;
+	if ((b[0] & 0xfe) == 0xfc || (b[0] == 0xfe && (b[1] & 0xc0) == 0xc0))
+		return IP_SCOPE_PRIVATE;
+	return IP_SCOPE_GLOBAL;
+}
+
 int ip_compare(struct ip_addr_encap* a, struct ip_addr_encap* b)
 {
 	int ret = 0;

@@ -367,3 +367,19 @@ EXO_TEST(um_change_nick_teardown, {
 	struct hub_user_manager* uman = cn_start();
 	return uman && cn_stop(uman);
 });
+
+/* Two nicks that differ only in case are one nick, as they are to the account
+   database: "alice" must not appear next to Alice. */
+EXO_TEST(um_nick_case_insensitive, {
+	struct hub_user_manager* uman = cn_start();
+	int ok;
+	if (!uman)
+		return 0;
+	ok = uman_get_user_by_nick(uman, "aLICE") == &cn_a
+	    && uman_change_nick(uman, &cn_b, "ALICE") == -1
+	    && uman_change_nick(uman, &cn_a, "ALICE") == 0
+	    && strcmp(cn_a.id.nick, "ALICE") == 0
+	    && uman_get_user_by_nick(uman, "alice") == &cn_a;
+	cn_stop(uman);
+	return ok;
+});

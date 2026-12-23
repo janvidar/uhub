@@ -48,8 +48,9 @@ struct net_backend_kqueue
 	int kqfd;
 	struct net_connection_kqueue** conns;
 	struct kevent* changes;
-	int* change_list;
+	int* change_list;          /* descriptors with a change to apply, each listed once */
 	size_t change_list_len;
+	unsigned char* queued;     /* indexed by descriptor: is it in change_list? */
 	struct kevent events[KQUEUE_EVBUFFER];
 	struct net_backend_common* common;
 };
@@ -198,6 +199,7 @@ void net_backend_shutdown_kqueue(struct net_backend* data)
 	hub_free(backend->conns);
 	hub_free(backend->changes);
 	hub_free(backend->change_list);
+	hub_free(backend->queued);
 	hub_free(backend);
 }
 
@@ -213,12 +215,14 @@ struct net_backend* net_backend_init_kqueue(struct net_backend_handler* handler,
 	if (backend->kqfd == -1)
 	{
 		LOG_WARN("Unable to create kqueue socket.");
+		hub_free(backend);
 		return 0;
 	}
 
 	backend->conns = hub_malloc_zero(sizeof(struct net_connection_kqueue*) * common->max);
 	backend->changes = hub_malloc_zero(sizeof(struct kevent) * common->max * 2);
 	backend->change_list = hub_malloc_zero(sizeof(int) * common->max);
+	backend->queued = hub_malloc_zero(common->max);
 	backend->common = common;
 
 	net_backend_set_handlers(handler);
@@ -243,11 +247,21 @@ static void add_change(struct net_backend_kqueue* backend, struct net_connection
 	if (!actions)
 		return;
 
-	/* Append the descriptor to the change list only the first time it is
-	   touched in a cycle; the list is flushed and con->change cleared by
-	   create_change_list() at the next poll. */
-	if (!con->change)
+	/* A descriptor that add rejected (>= max), or a connection closed before it
+	   was given one (sd == -1), was never registered: nothing to change. */
+	if (con->sd < 0 || (size_t) con->sd >= backend->common->max)
+		return;
+
+	/* List each descriptor once per cycle, whatever happens to it: the list has
+	   room for every descriptor, and no more. A connection's own state does not
+	   tell, since a descriptor closed and given out again before the next poll
+	   belongs to a new connection each time. create_change_list() flushes the
+	   list and applies whatever conns[] says by then. */
+	if (!backend->queued[con->sd])
+	{
+		backend->queued[con->sd] = 1;
 		backend->change_list[backend->change_list_len++] = con->sd;
+	}
 
 	/* Last write wins: a later net_con_update() within the same cycle must
 	   replace the desired read/write mask rather than be silently dropped,
@@ -269,23 +283,8 @@ static size_t create_change_list(struct net_backend_kqueue* backend)
 	for (; n < backend->change_list_len; n++)
 	{
 		sd = backend->change_list[n];
-		/* add_change() queues con->sd unconditionally, including for a del of an
-		   fd that add rejected (>= max) or a connection closed before it was
-		   given a descriptor (sd == -1). Guard the array index here -- the single
-		   point that consumes the queued descriptor -- so such an entry cannot
-		   index conns[] out of bounds (conns[-1] / past the end). Nothing was ever
-		   registered for it, so there is no kqueue filter to remove either. */
-		if (sd < 0 || (size_t) sd >= backend->common->max)
-			continue;
+		backend->queued[sd] = 0;
 		con = backend->conns[sd];
-		/* A descriptor can be listed twice in one cycle: net_con_close() queues
-		   the old connection's fd, and a new connection that is given the same
-		   fd before the next poll queues it again. conns[] already points at the
-		   new connection, so the first entry applies its change and clears it;
-		   the second must not then be read as "disable both filters", which
-		   left the new connection deaf. */
-		if (con && !con->change)
-			continue;
 		if (con)
 		{
 			flags_r = 0;

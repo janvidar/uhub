@@ -2737,3 +2737,69 @@ done:
 	lt_remove_local_users();
 	return ok;
 });
+
+/* A peer with this key dials in over TLS and completes the handshake with an
+   instance id above ours. Returns whether the hub kept the link: it announces
+   its election id on one that it does. */
+static int lt_tls_peer(const char* cert, const char* key, int* owned)
+{
+	char resp[LINK_AUTH_RESPONSE_LEN + 1];
+	char server_nonce[LINK_NONCE_LEN + 8];
+	char secret[LINK_TLS_SECRET_LEN + 1];
+	char line[LINK_AUTH_RESPONSE_LEN + 64];
+	*owned = lt_tls_accept(cert, key, 1);
+	if (!*owned || !lt_tls_find("LCHA ", server_nonce, sizeof(server_nonce)) || !lt_tls_secret(secret))
+		return -1;
+	link_auth_response(secret, LT_CLIENT_NONCE, server_nonce, 1, resp);
+	snprintf(line, sizeof(line), "LRES %s\n" LT_LACK_HIGH, resp);
+	lt_tls_send(line);
+	return lt_tls_find("LELC ", line, sizeof(line));
+}
+
+/* Two peers claim the same instance id. The id is only what a peer says, so it
+   counts together with the key the peer proved: with the same key the second
+   link leads to the same hub, with another it does not, and a linked hub cannot
+   keep a different one out by naming its id. */
+static int lt_tls_same_id(int same_key)
+{
+	struct lt_tls first;
+	int owned = 0;
+	int kept = -1;
+	lt_fresh();
+	if (!lt_alt_make())
+		return -1;
+	if (lt_tls_peer(LT_TLS_CERT, LT_TLS_KEY, &owned) != 1)
+	{
+		lt_tls_close(owned);
+		return -1;
+	}
+	first = lt_t;
+	kept = lt_tls_peer(same_key ? LT_TLS_CERT : lt_alt_cert, same_key ? LT_TLS_KEY : lt_alt_key, &owned);
+	lt_tls_close(owned);          /* stops both links */
+	net_con_close(first.con);
+	net_ssl_context_destroy(first.server_ctx);
+	net_ssl_context_destroy(first.client_ctx);
+	return kept;
+}
+
+EXO_TEST(link_same_id_same_key_closed, { return lt_tls_same_id(1) == 0; });
+EXO_TEST(link_same_id_other_key_kept,  { return lt_tls_same_id(0) == 1; });
+
+/* An EMSG is echoed to its sender by the sender's own hub. */
+EXO_TEST(link_emsg_not_echoed_to_remote_sender, {
+	int ok;
+	if (!lt_server_handshake() || !lt_add_local_users())
+	{
+		lt_remove_local_users();
+		return 0;
+	}
+	lt_send(LT_REMOTE_INF);
+	lt_clear();
+	lt_send("LRTE EMSG QAAD AAAB hello\n");
+	ok = lt_queued(lt_local_target, "EMSG QAAD AAAB hello") && !strstr(lt_p.out, "EMSG");
+	lt_drain();
+	ok = ok && !strstr(lt_p.out, "EMSG");
+	lt_remove_local_users();
+	link_stop(lt_hub);
+	return ok;
+});

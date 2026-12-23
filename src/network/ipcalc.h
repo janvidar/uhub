@@ -118,5 +118,21 @@ extern int ip_compare(struct ip_addr_encap* a, struct ip_addr_encap* b);
  */
 extern int ip_is_loopback(const struct ip_addr_encap* addr);
 
+/** How far an address reaches, narrowest first. */
+enum ip_scope
+{
+	IP_SCOPE_NONE = 0,  /** Not one host: unspecified, multicast, broadcast, reserved. */
+	IP_SCOPE_LOOPBACK,  /** This host only. */
+	IP_SCOPE_LINK,      /** This network segment only (169.254.0.0/16, fe80::/10). */
+	IP_SCOPE_PRIVATE,   /** A site: RFC 1918, carrier grade NAT, unique local. */
+	IP_SCOPE_GLOBAL     /** Everything else. */
+};
+
+/**
+ * The scope of an address. An IPv4 address inside an IPv6 one (mapped, NAT64,
+ * 6to4) has the scope of the IPv4 address.
+ */
+extern enum ip_scope ip_get_scope(const struct ip_addr_encap* addr);
+
 #endif /* HAVE_UHUB_IPCALC_H */
 

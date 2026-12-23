@@ -1072,6 +1072,11 @@ static void take_history_time(struct hub_user* user, struct adc_message* cmd)
 
 int hub_handle_info_common(struct hub_user* user, struct adc_message* cmd)
 {
+	/* One value for each field, or the hub would check one and others use another.
+	   A login that repeats its identity is left for the login checks to refuse. */
+	adc_msg_clean_arguments(cmd, 1, user_is_connecting(user)
+		? ADC_INF_FLAG_NICK ADC_INF_FLAG_CLIENT_ID ADC_INF_FLAG_PRIVATE_ID : "");
+
 	/* Remove server restricted flags */
 	remove_server_restricted_flags(cmd);
 	take_history_time(user, cmd);

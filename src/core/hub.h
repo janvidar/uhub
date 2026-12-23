@@ -170,6 +170,7 @@ struct hub_info
 	char* tls_keyprint;                 /* ADC KEYP keyprint of the TLS certificate ("SHA256/..."), NULL when TLS is disabled. */
 	char* tls_link_key;                 /* Link key: SHA256 of the certificate's public key ("SHA256/..."), what peers pin in link_keys. NULL when TLS is disabled. */
 
+	struct linked_list* bbs_posters;    /* BBS0: struct bbs_poster*, oldest first; NULL until the first post. */
 	struct bbs_handle* bbs;             /* BBS0 bulletin boards, or NULL when disabled. */
 
 	struct regserver* regserver;        /* Pending/in-flight registration-server announce (NULL if none). */

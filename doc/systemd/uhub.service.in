@@ -1,8 +1,8 @@
 # systemd service for the uhub ADC hub.
 #
 # Type=notify requires uhub to be built with -DSYSTEMD_SUPPORT=ON: that is what
-# compiles in the sd_notify(READY=1) call, sent once the listening socket is
-# bound. A hub built without it never sends readiness and would be killed at the
+# compiles in the sd_notify(READY=1) call, sent once the hub listens and its
+# plugins are loaded -- in every worker, if there are several. A hub built without it never sends readiness and would be killed at the
 # start timeout, so this unit is only installed for such a build. To use it with
 # a hub built without systemd support, change Type to "exec" and drop -L.
 

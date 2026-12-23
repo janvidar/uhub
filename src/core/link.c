@@ -193,6 +193,7 @@ struct link_peer
 	char* address;
 	int delay;                              /* seconds before the next retry */
 	uint64_t instance;                      /* the hub that last answered there, 0 = unknown */
+	char key[80];                           /* and its link key; empty for a Unix socket */
 	struct timeout_evt retry;
 };
 
@@ -591,15 +592,25 @@ static const char* link_server_nonce(const struct hub_link* link)
 	return link->is_client ? link->peer_nonce : link->nonce;
 }
 
-/* An established link to the running hub `instance`, or NULL. */
-static struct hub_link* link_find_instance(uint64_t instance)
+/* Whether link leads to the running hub `instance` whose link key is `key`. The
+   instance id is only what the peer says it is, so where both keys are known they
+   must agree: one linked hub cannot pass for another. (A Unix-socket link has no
+   key; its peer runs on this machine and holds link_secret.) */
+static int link_leads_to(const struct hub_link* link, uint64_t instance, const char* key)
+{
+	return instance && link->peer_instance == instance
+		&& (!*key || !*link->peer_key || strcmp(key, link->peer_key) == 0);
+}
+
+/* An established link to that hub, or NULL. */
+static struct hub_link* link_find_instance(uint64_t instance, const char* key)
 {
 	struct hub_link* link;
 	if (!g_links || !instance)
 		return NULL;
 	LIST_FOREACH(struct hub_link*, link, g_links,
 	{
-		if (link->state == link_state_established && !link->broken && link->peer_instance == instance)
+		if (link->state == link_state_established && !link->broken && link_leads_to(link, instance, key))
 			return link;
 	});
 	return NULL;
@@ -626,7 +637,7 @@ static int link_check_duplicate(struct hub_link* link)
 		link->peer = NULL; /* do not try again */
 		return -1;
 	}
-	other = link_find_instance(link->peer_instance);
+	other = link_find_instance(link->peer_instance, link->peer_key);
 	if (!other || g_instance > link->peer_instance)
 		return 0;
 
@@ -1065,7 +1076,10 @@ static int link_process_line(struct hub_link* link, const char* line)
 		if (line[4])
 			link->peer_instance = strtoull(line + 5, NULL, 16);
 		if (link->peer)
+		{
 			link->peer->instance = link->peer_instance;
+			memcpy(link->peer->key, link->peer_key, sizeof(link->peer->key));
+		}
 	}
 	else if (strcmp(line, "LERR") == 0)
 	{
@@ -1696,7 +1710,7 @@ static void link_peer_on_timer(struct timeout_evt* evt)
 	struct link_peer* peer = (struct link_peer*) evt->ptr;
 
 	/* That hub has linked to us meanwhile: nothing to do until it is gone. */
-	if (link_find_instance(peer->instance))
+	if (link_find_instance(peer->instance, peer->key))
 	{
 		timeout_queue_insert(net_backend_get_timeout_queue(), &peer->retry, LINK_RETRY_MAX);
 		return;
@@ -2026,7 +2040,7 @@ static int link_is_upstream(struct hub_link* link)
 		return 0;
 	LIST_FOREACH(struct link_peer*, peer, g_link_peers,
 	{
-		if (peer->instance == link->peer_instance)
+		if (link_leads_to(link, peer->instance, peer->key))
 			return 1;
 	});
 	return 0;
