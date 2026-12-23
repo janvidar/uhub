@@ -186,6 +186,17 @@ On a TCP link the traffic that follows is encrypted and integrity-protected
 by the same TLS session the keys were checked in. A Unix-socket link is
 neither; it is protected by the socket's file permissions.
 
+=== One link per pair of hubs ===
+
+LACK carries an instance id, a random number a hub picks when it starts. It
+tells a hub that two links lead to the same peer, which is normal when both
+hubs name each other in link_peer. Users belong to the link they were announced
+on, so only one link is kept: the hub with the lower id closes the one that is
+established second. The other hub does not dial again while the remaining link
+is up. A hub that finds its own id at the far end has dialled itself, and stops
+trying that address. A LACK without an id is accepted, and never treated as a
+duplicate.
+
 
 == Command reference ==
 
@@ -193,7 +204,8 @@ neither; it is protected by the socket's file permissions.
   -------------------------  ------  ---------------------------------------
   LCHA <nonce>               both    Challenge: authenticate me with this nonce.
   LRES <response>            both    Response to the peer's challenge.
-  LACK                       both    Peer's response verified; ack.
+  LACK <instance>            both    Peer's response verified; ack. instance is
+                                     the sender's instance id (16 hex digits).
   LERR                       both    Authentication failed / request refused.
   LELC <id>                  both    Election id (16 hex digits); lower wins.
   LWRQ                       member  Request a SID-window lease.
@@ -216,6 +228,14 @@ neither; it is protected by the socket's file permissions.
                                      then refuses the login too).
   LVFY <tag> <chal> <resp> <nick>  slave   Verify a password challenge-response.
   LVRS <tag> <ok> <cred>     master  Reply: 1/0, and the credential on success.
+
+A line may be up to 65,791 bytes, newline included, on an established link:
+enough for the longest message a client can send, whatever max_recv_buffer is on
+either hub. During the handshake the limit is 1,023 bytes. A hub closes a link
+that goes over it, and never sends a longer line. An empty line is ignored.
+
+What a peer's socket does not take at once is queued. A peer that leaves more
+than 8 MB unread (more on a hub with thousands of users) is disconnected.
 
 All post-handshake commands (everything except LCHA/LRES/LACK/LERR) are only
 accepted on an established link. Every command is a 4-character FOURCC ('L' plus
@@ -437,6 +457,11 @@ and broadcasts a quit (IQUI) for each to its local clients -- the classic IRC
 netsplit. Window leases granted over that link are returned to the free pool.
 Rosters re-synchronise when the link is re-established.
 
+The hub that dialled the link (link_peer) dials it again, and does the same for
+a peer that could not be reached at start-up: after 1 second, then 2, 4 and so on
+up to every 60 seconds, for as long as the hub runs. The delay starts over once a
+link has been up for a minute.
+
 
 == Configuration ==
 
@@ -444,7 +469,8 @@ Relevant uhub.conf options:
 
   link_peer      Peer(s) to connect to, comma-separated. Each is either a
                  host:port (TCP) or a path beginning with "/" (Unix socket).
-                 When set, the node links out on start-up. Empty = accept only.
+                 When set, the node links out on start-up, and again whenever
+                 the link fails or is lost. Empty = accept only.
   link_keys      Link keys of the peers this node links with over TCP, comma-
                  separated. Checked in both directions. Empty = no TCP links.
                  TCP links also need tls_enable.
@@ -508,7 +534,7 @@ Implemented and tested (two nodes / star-to-a-coordinator, and multi-process):
   - topic propagation (LDSC) and cluster-wide bans/unbans (LBAN/LUBN)
   - master-slave authentication (LACQ/LACR/LVFY/LVRS, auth_proxy)
   - multi-process "one logical hub" via workers (SO_REUSEPORT + Unix-socket mesh)
-  - netsplit cleanup on link drop
+  - netsplit cleanup on link drop, and outbound links that are retried
 
 Not yet implemented:
   - Multi-hop relay and loop tags for a 3+ node mesh (only 2 hops are
@@ -524,7 +550,6 @@ Not yet implemented:
     propagate). Runtime bans are in-memory (not written to file_acl).
   - The auth slave proxies to its first established upstream link (single-master
     topology); there is no auth-master election or failover.
-  - Reconnect/backoff: a failed outbound link is attempted once.
   - Cluster-wide nick/CID collision precedence (the propagation-window race),
     and aggregate hub counts across nodes.
 

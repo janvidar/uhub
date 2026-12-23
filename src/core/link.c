@@ -126,10 +126,12 @@ int link_make_nonce(char* out)
 #include "network/connection.h"
 #include "network/network.h"
 #include "network/ipcalc.h"
+#include "network/timeout.h"
 #ifndef WINSOCK
 #include <sys/un.h>   /* Unix-domain worker links; POSIX only (see UDS section) */
 #endif
 #include <unistd.h>
+#include "uhub_limits.h"
 #include "core/config.h"
 #include "core/hub.h"
 #include "core/inf.h"
@@ -141,13 +143,57 @@ int link_make_nonce(char* out)
 #include "util/credentials.h"
 #include "plugin_api/types.h"
 
+/* Longest handshake line, and the size of the lines this file formats itself. */
 #define LINK_RECV_MAX 1024
+
+/* Longest line on an established link, newline included: anything a client can
+   say (max_recv_buffer is capped at MAX_RECV_BUF), plus the link command in
+   front of it and the fields the hub adds. Fixed rather than taken from the
+   configuration, since the two ends may be configured differently. */
+#define LINK_LINE_MAX (MAX_RECV_BUF + 256)
+
+/* Receive buffer of an established link: a partial line of the longest kind,
+   and still room for a whole TLS record. */
+#define LINK_RECV_BUF (LINK_LINE_MAX + 16384)
+
+/* A peer that leaves more than this unread is given up on. The roster of a
+   large hub goes out in one burst, so the limit also grows with the hub (see
+   link_send_limit). */
+#define LINK_SEND_MAX (8 * 1024 * 1024)
+
 #define LINK_TIMEOUT  30
+
+/* Seconds before a failed or lost outbound link is tried again. The delay
+   doubles up to the maximum, and starts over once a link has stayed up for
+   LINK_STABLE seconds: a link that is refused right after the handshake
+   counts as a failure. */
+#define LINK_RETRY_MIN 1
+#define LINK_RETRY_MAX 60
+#define LINK_STABLE    60
 
 enum link_state
 {
 	link_state_handshake,
 	link_state_established,
+};
+
+/* Bytes waiting to be written: data[pos..len). */
+struct link_buf
+{
+	char* data;
+	size_t pos;
+	size_t len;
+	size_t cap;
+};
+
+/* One entry of link_peer: where to dial, and when to try again. */
+struct link_peer
+{
+	struct hub_info* hub;
+	char* address;
+	int delay;                              /* seconds before the next retry */
+	uint64_t instance;                      /* the hub that last answered there, 0 = unknown */
+	struct timeout_evt retry;
 };
 
 struct hub_link
@@ -161,8 +207,16 @@ struct hub_link
 	int got_ok;                             /* we received the peer's LACK */
 	char nonce[LINK_NONCE_LEN + 1];         /* the challenge WE sent */
 	char peer_nonce[LINK_NONCE_LEN + 1];    /* the challenge the peer sent us */
-	char recvbuf[LINK_RECV_MAX];
+	char* recvbuf;
+	size_t recvcap;                         /* LINK_RECV_MAX, then LINK_RECV_BUF once established */
 	size_t recvlen;
+	struct link_buf sending;                /* being written; a blocked TLS write is retried from the same bytes */
+	struct link_buf queued;                 /* what follows it */
+	int want_write;                         /* waiting for the socket to take more */
+	int broken;                             /* a write failed: nothing more is sent, and the link is about to close */
+	struct link_peer* peer;                 /* outbound: the link_peer entry this link was dialled for */
+	uint64_t peer_instance;                 /* the peer's instance id from its LACK, 0 = not given */
+	time_t established;                     /* when the handshake completed */
 	char* peer_desc;                        /* for logging */
 	int granted_node_id;                    /* coordinator side: window index granted to this link, or -1 */
 	int window_requested;                   /* member side: we sent LWRQ here and await LWIN */
@@ -172,6 +226,13 @@ struct hub_link
 
 /* All active links (singleton hub), for teardown. */
 static struct linked_list* g_links = 0;
+
+/* The peers we dial (struct link_peer), for as long as linking runs. */
+static struct linked_list* g_link_peers = 0;
+
+/* Random id of this running hub, sent in LACK. Two links with the same one
+   lead to the same hub. */
+static uint64_t g_instance = 0;
 
 /* Slave side of master-slave auth: connecting users whose login is paused
    awaiting a master reply (LACR/LVRS), found by SID when the reply arrives. */
@@ -269,9 +330,18 @@ static void link_handle_remote_inf(struct hub_link* link, const char* binf);
 static void link_handle_remote_quit(struct hub_link* link, const char* sidstr);
 static void link_handle_route(struct hub_link* link, const char* adcstr);
 static void link_remove_remote_users(struct hub_link* link);
+static void link_peer_retry(struct link_peer* peer, int was_stable);
 
 static void link_disconnect(struct hub_link* link)
 {
+	struct link_peer* peer = link->peer;
+	int was_stable = link->state == link_state_established
+		&& net_get_time() - link->established >= LINK_STABLE;
+
+	/* Nothing more goes out here: what follows tells our clients about the
+	   users that are lost, and must not write to this peer. */
+	link->broken = 1;
+
 	/* Netsplit: drop every remote user we learned over this link before the
 	   link struct goes away, telling local clients those users have quit. */
 	link_remove_remote_users(link);
@@ -296,7 +366,14 @@ static void link_disconnect(struct hub_link* link)
 		list_remove(g_links, link);
 	hub_free(link->peer_desc);
 	OPENSSL_cleanse(link->secret, sizeof(link->secret));
+	hub_free(link->recvbuf);
+	hub_free(link->sending.data);
+	hub_free(link->queued.data);
 	hub_free(link);
+
+	/* Only link_stop() drops a link for good; it clears link->peer first. */
+	if (peer)
+		link_peer_retry(peer, was_stable);
 }
 
 /*
@@ -320,6 +397,119 @@ static int link_field_ok(const char* field)
 	return field && !strpbrk(field, "\r\n");
 }
 
+/* How much a peer may leave unread: enough for a full roster. */
+static size_t link_send_limit(struct hub_link* link)
+{
+	return MAX((size_t) LINK_SEND_MAX,
+		(size_t) link->hub->config->max_recv_buffer * hub_get_user_count(link->hub));
+}
+
+static void link_buf_append(struct link_buf* b, const char* data, size_t len)
+{
+	if (b->len + len > b->cap)
+	{
+		b->cap = MAX(b->cap * 2, b->len + len);
+		b->data = hub_realloc(b->data, b->cap);
+	}
+	memcpy(b->data + b->len, data, len);
+	b->len += len;
+}
+
+/* Give up on a link that cannot be written to. The callers are in the middle
+   of walking the links or the users, so it is closed from the event loop. */
+static void link_set_broken(struct hub_link* link)
+{
+	link->broken = 1;
+	net_con_set_timeout(link->connection, 1);
+}
+
+/* Write as much as the socket takes, and ask for an event if some is left.
+   Returns -1 if the link is broken. */
+static int link_flush(struct hub_link* link)
+{
+	int want_write = 0;
+
+	while (!link->broken)
+	{
+		struct link_buf* b = &link->sending;
+		ssize_t ret;
+
+		if (b->pos == b->len)
+		{
+			struct link_buf empty;
+			memset(&empty, 0, sizeof(empty));
+			if (!link->queued.len)
+			{
+				/* All sent. Keep a small buffer for the next line, but not
+				   one that grew for a roster. */
+				b->pos = b->len = 0;
+				if (b->cap > LINK_LINE_MAX)
+				{
+					hub_free(b->data);
+					*b = empty;
+				}
+				break;
+			}
+			hub_free(b->data);
+			*b = link->queued;
+			link->queued = empty;
+		}
+
+		/* `sending` is never appended to, so that after a blocked TLS write
+		   this is the same buffer and length again, as SSL_write() requires. */
+		ret = net_con_send(link->connection, b->data + b->pos, b->len - b->pos);
+		if (ret < 0)
+		{
+			LOG_WARN("link: unable to write to %s; closing the link", link->peer_desc);
+			link_set_broken(link);
+		}
+		else if (ret == 0)
+		{
+			want_write = 1;
+			break;
+		}
+		else
+			b->pos += (size_t) ret;
+	}
+
+	if (link->broken)
+		return -1;
+	if (want_write != link->want_write)
+	{
+		link->want_write = want_write;
+		net_con_update(link->connection, NET_EVENT_READ | (want_write ? NET_EVENT_WRITE : 0));
+	}
+	return 0;
+}
+
+/* Send prefix (may be empty) and body as one line. It is sent whole or not at
+   all: what the socket does not take now is kept and sent when it does.
+   Returns -1 if the line was not sent. */
+static int link_write(struct hub_link* link, const char* prefix, const char* body, size_t len)
+{
+	size_t plen = strlen(prefix);
+
+	if (link->broken)
+		return -1;
+	if (plen + len > LINK_LINE_MAX)
+	{
+		/* The peer would close the link on it. */
+		LOG_WARN("link: not sending a line of %d bytes to %s: too long", (int) (plen + len), link->peer_desc);
+		return -1;
+	}
+	if (link->sending.len - link->sending.pos + link->queued.len + plen + len > link_send_limit(link))
+	{
+		LOG_WARN("link: %s is not reading what it is sent; closing the link", link->peer_desc);
+		link_set_broken(link);
+		return -1;
+	}
+	link_buf_append(&link->queued, prefix, plen);
+	link_buf_append(&link->queued, body, len);
+
+	/* Already waiting for the socket: the event will send this too. */
+	return link->want_write ? 0 : link_flush(link);
+}
+
 static int link_send_line(struct hub_link* link, const char* buf, size_t len)
 {
 	if (!link_is_one_line(buf, len))
@@ -327,7 +517,7 @@ static int link_send_line(struct hub_link* link, const char* buf, size_t len)
 		LOG_WARN("link: refusing to send a malformed line to %s", link->peer_desc);
 		return -1;
 	}
-	return (net_con_send(link->connection, buf, len) == (ssize_t) len) ? 0 : -1;
+	return link_write(link, "", buf, len);
 }
 
 /* Send `prefix` followed by `body`, which must itself be one line (an ADC
@@ -339,8 +529,7 @@ static int link_send_prefixed(struct hub_link* link, const char* prefix, const c
 		LOG_WARN("link: refusing to send a malformed line to %s", link->peer_desc);
 		return -1;
 	}
-	net_con_send(link->connection, prefix, strlen(prefix));
-	return (net_con_send(link->connection, body, len) == (ssize_t) len) ? 0 : -1;
+	return link_write(link, prefix, body, len);
 }
 
 /* Send one line to every established link. */
@@ -358,7 +547,7 @@ static void link_send_all(const char* buf, size_t len)
 
 static int link_sendf(struct hub_link* link, const char* fmt, ...)
 {
-	char buf[LINK_RECV_MAX - 1]; /* the peer's limit, including the newline */
+	char buf[LINK_RECV_MAX - 1]; /* the peer's limit during the handshake, including the newline */
 	va_list ap;
 	int n;
 
@@ -368,8 +557,6 @@ static int link_sendf(struct hub_link* link, const char* fmt, ...)
 	if (n <= 0 || n >= (int) sizeof(buf))
 		return -1;
 
-	/* Messages are small and the socket buffer is normally empty, so a single
-	   write completes. TODO: buffer if links ever carry bulk traffic. */
 	return link_send_line(link, buf, (size_t) n);
 }
 
@@ -400,11 +587,62 @@ static const char* link_server_nonce(const struct hub_link* link)
 	return link->is_client ? link->peer_nonce : link->nonce;
 }
 
+/* An established link to the running hub `instance`, or NULL. */
+static struct hub_link* link_find_instance(uint64_t instance)
+{
+	struct hub_link* link;
+	if (!g_links || !instance)
+		return NULL;
+	LIST_FOREACH(struct hub_link*, link, g_links,
+	{
+		if (link->state == link_state_established && !link->broken && link->peer_instance == instance)
+			return link;
+	});
+	return NULL;
+}
+
+/*
+ * The handshake is complete: refuse the link (-1) if it leads to this very
+ * hub, or to one we are linked with already. The latter is normal when two
+ * hubs name each other in link_peer, and since links are retried both ends
+ * get through sooner or later. Users belong to the link they were announced
+ * on, so of two links the one that carries the users must stay.
+ *
+ * Only the hub with the lower instance id refuses. If both did, and saw two
+ * links complete in a different order, each would close the one the other
+ * kept.
+ */
+static int link_check_duplicate(struct hub_link* link)
+{
+	struct hub_link* other;
+
+	if (link->peer_instance && link->peer_instance == g_instance)
+	{
+		LOG_ERROR("link: %s is this hub itself; not linking to it", link->peer_desc);
+		link->peer = NULL; /* do not try again */
+		return -1;
+	}
+	other = link_find_instance(link->peer_instance);
+	if (!other || g_instance > link->peer_instance)
+		return 0;
+
+	LOG_INFO("link: already linked with the hub at %s (as %s); closing the second link",
+		link->peer_desc, other->peer_desc);
+	/* Unless the peer lost the first link and we have not noticed: writing to
+	   it is what makes TCP find out. The peer tries again. */
+	link_send_line(other, "\n", 1);
+	return -1;
+}
+
 /* Process one complete handshake line (NUL-terminated, no newline).
    Returns 0 to continue, -1 to close the link (caller disconnects). */
 static int link_process_line(struct hub_link* link, const char* line)
 {
 	const char* secret = *link->secret ? link->secret : link->hub->config->link_secret;
+
+	/* An empty line does nothing (see link_check_duplicate). */
+	if (!*line && link->state == link_state_established)
+		return 0;
 
 	if (strncmp(line, "LINF ", 5) == 0)
 	{
@@ -808,10 +1046,10 @@ static int link_process_line(struct hub_link* link, const char* line)
 			return -1;
 		}
 		link->peer_verified = 1;
-		if (link_sendf(link, "LACK\n") < 0)
+		if (link_sendf(link, "LACK %016llx\n", (unsigned long long) g_instance) < 0)
 			return -1;
 	}
-	else if (strcmp(line, "LACK") == 0)
+	else if (strcmp(line, "LACK") == 0 || strncmp(line, "LACK ", 5) == 0)
 	{
 		/* The peer cannot have verified us before it has proven itself. */
 		if (!link->peer_verified || link->got_ok)
@@ -820,6 +1058,10 @@ static int link_process_line(struct hub_link* link, const char* line)
 			return -1;
 		}
 		link->got_ok = 1;
+		if (line[4])
+			link->peer_instance = strtoull(line + 5, NULL, 16);
+		if (link->peer)
+			link->peer->instance = link->peer_instance;
 	}
 	else if (strcmp(line, "LERR") == 0)
 	{
@@ -834,7 +1076,10 @@ static int link_process_line(struct hub_link* link, const char* line)
 
 	if (link->peer_verified && link->got_ok && link->state != link_state_established)
 	{
+		if (link_check_duplicate(link) < 0)
+			return -1;
 		link->state = link_state_established;
+		link->established = net_get_time();
 		net_con_clear_timeout(link->connection);
 		LOG_INFO("link established with %s (%s)", link->peer_desc,
 			link->is_client ? "outbound" : "inbound");
@@ -852,42 +1097,62 @@ static int link_process_line(struct hub_link* link, const char* line)
 	return 0;
 }
 
+/* The longest line this link may receive now, newline included. A peer that
+   has not proven itself gets no large buffer. */
+static size_t link_line_limit(const struct hub_link* link)
+{
+	return link->state == link_state_established ? LINK_LINE_MAX : LINK_RECV_MAX - 1;
+}
+
 static int link_handle_read(struct hub_link* link)
 {
-	char* start;
-	char* nl;
-	size_t remain;
-	ssize_t r = net_con_recv(link->connection, link->recvbuf + link->recvlen,
-		LINK_RECV_MAX - link->recvlen - 1);
+	size_t space;
+	ssize_t r;
 
-	if (r == 0)
-		return 0;  /* EWOULDBLOCK */
-	if (r < 0)
-		return -1; /* closed/error */
-
-	link->recvlen += (size_t) r;
-	link->recvbuf[link->recvlen] = 0;
-
-	start = link->recvbuf;
-	while ((nl = memchr(start, '\n', (link->recvbuf + link->recvlen) - start)) != NULL)
+	do
 	{
-		*nl = 0;
-		if (nl > start && nl[-1] == '\r')
-			nl[-1] = 0;
-		if (link_process_line(link, start) < 0)
+		char* start;
+		char* nl;
+
+		if (link->state == link_state_established && link->recvcap < LINK_RECV_BUF)
+		{
+			link->recvcap = LINK_RECV_BUF;
+			link->recvbuf = hub_realloc(link->recvbuf, link->recvcap);
+		}
+
+		space = link->recvcap - link->recvlen - 1;
+		r = net_con_recv(link->connection, link->recvbuf + link->recvlen, space);
+		if (r == 0)
+			return 0;  /* EWOULDBLOCK */
+		if (r < 0)
+			return -1; /* closed/error */
+
+		link->recvlen += (size_t) r;
+		link->recvbuf[link->recvlen] = 0;
+
+		start = link->recvbuf;
+		while ((nl = memchr(start, '\n', (link->recvbuf + link->recvlen) - start)) != NULL)
+		{
+			*nl = 0;
+			if (nl > start && nl[-1] == '\r')
+				nl[-1] = 0;
+			if (link_process_line(link, start) < 0)
+				return -1;
+			start = nl + 1;
+		}
+
+		link->recvlen = (link->recvbuf + link->recvlen) - start;
+		memmove(link->recvbuf, start, link->recvlen);
+
+		if (link->recvlen >= link_line_limit(link))
+		{
+			LOG_WARN("link: oversized line from %s", link->peer_desc);
 			return -1;
-		start = nl + 1;
-	}
+		}
 
-	remain = (link->recvbuf + link->recvlen) - start;
-	memmove(link->recvbuf, start, remain);
-	link->recvlen = remain;
-
-	if (link->recvlen >= LINK_RECV_MAX - 1)
-	{
-		LOG_WARN("link: oversized handshake line from %s", link->peer_desc);
-		return -1;
-	}
+		/* The rest of a TLS record that did not fit is in the TLS buffer,
+		   where no read event announces it. */
+	} while ((size_t) r == space && net_con_is_ssl(link->connection));
 	return 0;
 }
 
@@ -898,7 +1163,8 @@ static void link_net_event(struct net_connection* con, int events, void* arg)
 
 	if (events & NET_EVENT_TIMEOUT)
 	{
-		LOG_WARN("link: handshake timed out with %s", link->peer_desc);
+		if (!link->broken) /* else link_set_broken() has said why */
+			LOG_WARN("link: handshake timed out with %s", link->peer_desc);
 		link_disconnect(link);
 		return;
 	}
@@ -906,6 +1172,11 @@ static void link_net_event(struct net_connection* con, int events, void* arg)
 	{
 		if (link->tls_pending)
 			LOG_WARN("link: TLS handshake with %s failed", link->peer_desc);
+		link_disconnect(link);
+		return;
+	}
+	if ((events & NET_EVENT_WRITE) && link->want_write && link_flush(link) < 0)
+	{
 		link_disconnect(link);
 		return;
 	}
@@ -922,7 +1193,7 @@ static void link_net_event(struct net_connection* con, int events, void* arg)
 				return;
 			}
 		}
-		if (link_handle_read(link) < 0)
+		if (link_handle_read(link) < 0 || link->broken)
 			link_disconnect(link);
 	}
 }
@@ -936,6 +1207,8 @@ static struct hub_link* link_create_internal(struct hub_info* hub, int is_client
 	link->is_client = is_client;
 	link->state = link_state_handshake;
 	link->granted_node_id = -1;
+	link->recvcap = LINK_RECV_MAX;
+	link->recvbuf = hub_malloc(link->recvcap);
 	link->peer_desc = hub_strdup(desc ? desc : "?");
 	if (g_links)
 		list_append(g_links, link);
@@ -1153,6 +1426,7 @@ static void link_connect_callback(struct net_connect_handle* handle, enum net_co
 	}
 
 	link->connection = con;
+	net_set_keepalive(net_con_get_sd(con), 1); /* as on the connections we accept */
 	net_con_reinitialize(con, link_net_event, link, NET_EVENT_READ);
 	net_con_set_timeout(con, LINK_TIMEOUT);
 	if (link_open_outbound(link) < 0)
@@ -1179,7 +1453,7 @@ static char g_uds_path[108] = {0}; /* sun_path is ~108 bytes */
 
 /* Attach a freshly connected/accepted link fd (TCP or UDS) to a new link and
    start the handshake. Takes ownership of fd. */
-static int link_attach_fd(struct hub_info* hub, int fd, int is_client, const char* desc)
+static int link_attach_fd(struct hub_info* hub, int fd, int is_client, const char* desc, struct link_peer* peer)
 {
 	struct hub_link* link;
 	struct net_connection* con;
@@ -1208,6 +1482,7 @@ static int link_attach_fd(struct hub_info* hub, int fd, int is_client, const cha
 		net_close(fd);
 		return 0;
 	}
+	link->peer = peer;
 	link->connection = con;
 	net_con_initialize(con, fd, link_net_event, link, NET_EVENT_READ);
 	net_con_set_timeout(con, LINK_TIMEOUT);
@@ -1229,7 +1504,7 @@ static void link_uds_on_accept(struct net_connection* con, int event, void* arg)
 		int fd = net_accept(server_fd, &dummy);
 		if (fd == -1)
 			break; /* drained (EWOULDBLOCK) or error */
-		link_attach_fd(hub, fd, 0, "unix-socket");
+		link_attach_fd(hub, fd, 0, "unix-socket", NULL);
 	}
 }
 
@@ -1279,56 +1554,54 @@ static int link_uds_listen(struct hub_info* hub, const char* path)
 	return 0;
 }
 
-static void link_uds_connect(struct hub_info* hub, const char* path)
+/* Returns 1 if a link was created, which then sees to the retries; else 0. */
+static int link_uds_connect(struct link_peer* peer)
 {
+	const char* path = peer->address;
 	struct sockaddr_un addr;
 	int sd;
 
-	if (strlen(path) >= sizeof(addr.sun_path))
-	{
-		LOG_ERROR("link: link_peer path too long: %s", path);
-		return;
-	}
-
 	sd = net_socket_create(AF_UNIX, SOCK_STREAM, 0);
 	if (sd == -1)
-		return;
+		return 0;
 
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
 	strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
 
-	/* The socket is still blocking here; a local UDS connect completes
-	   immediately, so we avoid the async-connect machinery. */
-	if (net_connect(sd, (struct sockaddr*) &addr, sizeof(addr)) == -1)
+	/* A local connect completes at once or fails, so we avoid the async-connect
+	   machinery. Non-blocking, or a peer too busy to accept would hang us. */
+	if (net_set_nonblocking(sd, 1) == -1
+		|| net_connect(sd, (struct sockaddr*) &addr, sizeof(addr)) == -1)
 	{
-		LOG_WARN("link: unable to connect to peer hub socket %s", path);
+		LOG_WARN("link: unable to connect to peer hub socket %s: %s", path, strerror(errno));
 		net_close(sd);
-		return;
+		return 0;
 	}
-	if (link_attach_fd(hub, sd, 1, path))
-		LOG_INFO("link: connected to peer hub on unix socket %s", path);
+	if (!link_attach_fd(peer->hub, sd, 1, path, peer))
+		return 0;
+	LOG_INFO("link: connected to peer hub on unix socket %s", path);
+	return 1;
 }
 #endif /* !WINSOCK */
 
-static void link_connect(struct hub_info* hub, const char* peer)
+/* Split "host:port". Returns the port, or 0 (and says why) if it is not one. */
+static int link_parse_address(const char* peer, char* host, size_t hostsz)
 {
-	char host[256];
 	const char* colon = strrchr(peer, ':');
 	size_t hlen;
 	int port;
-	struct hub_link* link;
 
 	if (!colon || colon == peer)
 	{
 		LOG_ERROR("link: invalid link_peer '%s' (expected host:port)", peer);
-		return;
+		return 0;
 	}
 	hlen = (size_t) (colon - peer);
-	if (hlen >= sizeof(host))
+	if (hlen >= hostsz)
 	{
 		LOG_ERROR("link: link_peer host too long");
-		return;
+		return 0;
 	}
 	memcpy(host, peer, hlen);
 	host[hlen] = 0;
@@ -1336,21 +1609,114 @@ static void link_connect(struct hub_info* hub, const char* peer)
 	if (port <= 0 || port > 65535)
 	{
 		LOG_ERROR("link: invalid port in link_peer '%s'", peer);
-		return;
+		return 0;
 	}
+	return port;
+}
 
-	link = link_create_internal(hub, 1, peer);
-	if (!link)
-		return;
+/* Returns 1 if a link was created, which then sees to the retries; else 0. */
+static int link_connect(struct link_peer* peer)
+{
+	char host[256];
+	int port = link_parse_address(peer->address, host, sizeof(host));
+	struct hub_link* link;
 
+	if (!port)
+		return 0;
+
+	link = link_create_internal(peer->hub, 1, peer->address);
+	link->peer = peer;
 	link->connect_job = net_con_connect(host, (uint16_t) port, link_connect_callback, link);
 	if (!link->connect_job)
 	{
-		LOG_ERROR("link: unable to start connection to %s", peer);
+		LOG_ERROR("link: unable to start connection to %s", peer->address);
 		link_disconnect(link);
+		return 1;
+	}
+	LOG_INFO("link: connecting to upstream hub %s...", peer->address);
+	return 1;
+}
+
+static void link_peer_dial(struct link_peer* peer)
+{
+	int created;
+#ifndef WINSOCK
+	if (peer->address[0] == '/')
+		created = link_uds_connect(peer);
+	else
+#endif
+		created = link_connect(peer);
+	if (!created)
+		link_peer_retry(peer, 0);
+}
+
+static void link_peer_on_timer(struct timeout_evt* evt)
+{
+	struct link_peer* peer = (struct link_peer*) evt->ptr;
+
+	/* That hub has linked to us meanwhile: nothing to do until it is gone. */
+	if (link_find_instance(peer->instance))
+	{
+		timeout_queue_insert(net_backend_get_timeout_queue(), &peer->retry, LINK_RETRY_MAX);
 		return;
 	}
-	LOG_INFO("link: connecting to upstream hub %s...", peer);
+	link_peer_dial(peer);
+}
+
+/* The link to peer failed or was lost: dial it again in a while. */
+static void link_peer_retry(struct link_peer* peer, int was_stable)
+{
+	if (was_stable)
+		peer->delay = LINK_RETRY_MIN;
+	LOG_INFO("link: trying %s again in %d seconds", peer->address, peer->delay);
+	timeout_queue_insert(net_backend_get_timeout_queue(), &peer->retry, (size_t) peer->delay);
+	peer->delay = MIN(peer->delay * 2, LINK_RETRY_MAX);
+}
+
+/* Whether this link_peer entry can work at all; if not, say why. */
+static int link_peer_valid(struct hub_info* hub, const char* address)
+{
+	char host[256];
+	if (address[0] == '/')
+	{
+#ifndef WINSOCK
+		if (!*hub->config->link_secret)
+		{
+			LOG_ERROR("link: not linking to %s: a Unix-socket link needs link_secret", address);
+			return 0;
+		}
+		if (strlen(address) >= sizeof(((struct sockaddr_un*) 0)->sun_path))
+		{
+			LOG_ERROR("link: link_peer path too long: %s", address);
+			return 0;
+		}
+		return 1;
+#else
+		LOG_WARN("link: Unix-domain peer '%s' ignored; not supported on this platform", address);
+		return 0;
+#endif
+	}
+	return link_tcp_possible(hub, address) && link_parse_address(address, host, sizeof(host));
+}
+
+static void link_peer_add(struct hub_info* hub, const char* address)
+{
+	struct link_peer* peer = hub_malloc_zero(sizeof(struct link_peer));
+	peer->hub = hub;
+	peer->address = hub_strdup(address);
+	peer->delay = LINK_RETRY_MIN;
+	timeout_evt_initialize(&peer->retry, link_peer_on_timer, peer);
+	list_append(g_link_peers, peer);
+	link_peer_dial(peer);
+}
+
+static void link_peer_free(void* ptr)
+{
+	struct link_peer* peer = (struct link_peer*) ptr;
+	if (timeout_evt_is_scheduled(&peer->retry))
+		timeout_queue_remove(net_backend_get_timeout_queue(), &peer->retry);
+	hub_free(peer->address);
+	hub_free(peer);
 }
 
 void link_start(struct hub_info* hub)
@@ -1362,7 +1728,11 @@ void link_start(struct hub_info* hub)
 	link_stop(hub);
 
 	g_links = list_create();
+	g_link_peers = list_create();
 	g_auth_pending = list_create();
+	do
+		RAND_bytes((unsigned char*) &g_instance, sizeof(g_instance));
+	while (!g_instance);
 
 	/* Election state. A forced coordinator (node_id == 0) uses id 0 and always
 	   wins; an electing node (node_id == -1) uses a random id. Both announce
@@ -1413,7 +1783,7 @@ void link_start(struct hub_info* hub)
 	}
 
 	/* link_peer may be a comma-separated list of peers (to form a mesh of
-	   worker processes); connect to each. A peer beginning with "/" is a Unix
+	   worker processes); connect to each, and keep trying. A peer beginning with "/" is a Unix
 	   socket path, otherwise host:port over TCP. */
 	if (*cfg->link_peer)
 	{
@@ -1426,19 +1796,8 @@ void link_start(struct hub_info* hub)
 				peer++;
 			if (!*peer)
 				continue;
-			if (peer[0] == '/')
-			{
-#ifndef WINSOCK
-				if (!*cfg->link_secret)
-					LOG_ERROR("link: not linking to %s: a Unix-socket link needs link_secret", peer);
-				else
-					link_uds_connect(hub, peer);
-#else
-				LOG_WARN("link: Unix-domain peer '%s' ignored; not supported on this platform", peer);
-#endif
-			}
-			else if (link_tcp_possible(hub, peer))
-				link_connect(hub, peer);
+			if (link_peer_valid(hub, peer))
+				link_peer_add(hub, peer);
 		}
 		hub_free(list);
 	}
@@ -1461,6 +1820,15 @@ void link_stop(struct hub_info* hub)
 		list_destroy(g_auth_pending);
 		g_auth_pending = 0;
 	}
+
+	/* No more retries, and none for the links closed below. */
+	LIST_FOREACH(struct hub_link*, link, g_links,
+	{
+		link->peer = NULL;
+	});
+	list_clear(g_link_peers, link_peer_free);
+	list_destroy(g_link_peers);
+	g_link_peers = 0;
 
 	while ((link = (struct hub_link*) list_get_first(g_links)) != NULL)
 		link_disconnect(link); /* removes itself from g_links */
@@ -1540,15 +1908,16 @@ void link_broadcast_local_quit(struct hub_info* hub, struct hub_user* user)
    safe to send as a single LDSC token. */
 void link_broadcast_description(struct hub_info* hub, const char* escaped_desc)
 {
-	char buf[LINK_RECV_MAX - 1];
-	int n;
+	char* buf;
+	size_t size;
 	(void) hub;
 	if (!g_links || !link_field_ok(escaped_desc))
 		return;
-	n = snprintf(buf, sizeof(buf), "LDSC %s\n", escaped_desc);
-	if (n <= 0 || n >= (int) sizeof(buf))
-		return;
-	link_send_all(buf, (size_t) n);
+	size = strlen(escaped_desc) + sizeof("LDSC \n");
+	buf = hub_malloc(size);
+	snprintf(buf, size, "LDSC %s\n", escaped_desc);
+	link_send_all(buf, size - 1);
+	hub_free(buf);
 }
 
 /* Propagate a ban to every established link. Format:
@@ -1604,7 +1973,25 @@ void link_broadcast_unban(struct hub_info* hub, const char* target)
 	link_send_all(buf, (size_t) n);
 }
 
-/* The upstream (master) link for a slave: the first established outbound link. */
+/* Whether link leads to a hub named in our link_peer: we dialled it, or that
+   hub dialled us first and our own attempt was the second link (see
+   link_check_duplicate). */
+static int link_is_upstream(struct hub_link* link)
+{
+	struct link_peer* peer;
+	if (link->is_client)
+		return 1;
+	if (!link->peer_instance)
+		return 0;
+	LIST_FOREACH(struct link_peer*, peer, g_link_peers,
+	{
+		if (peer->instance == link->peer_instance)
+			return 1;
+	});
+	return 0;
+}
+
+/* The upstream (master) link for a slave: the first established one. */
 static struct hub_link* link_master(void)
 {
 	struct hub_link* link;
@@ -1612,7 +1999,7 @@ static struct hub_link* link_master(void)
 		return 0;
 	LIST_FOREACH(struct hub_link*, link, g_links,
 	{
-		if (link->state == link_state_established && link->is_client)
+		if (link->state == link_state_established && !link->broken && link_is_upstream(link))
 			return link;
 	});
 	return 0;

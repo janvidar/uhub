@@ -77,6 +77,11 @@ New features:
   load. A replay is kept to what fits the client's send queue, newest lines
   first, and history_connect=0 turns it off. The flags that mark a replayed
   line (HI, NI, ID) are removed from chat sent by clients and linked hubs.
+- Hub links: an outbound link that fails or is lost is dialled again, after 1
+  second at first and then up to every 60. It was tried once, at startup, which
+  could also leave the workers of a multi-worker hub unlinked. Two hubs that
+  name each other in link_peer keep one link. LACK now carries an id, so all
+  linked hubs must run the same version.
 - mod_chat_history also keeps public chat from linked hubs, which is now relayed
   with the receiving hub's time instead of the originating hub's.
   on_user_chat_message is called for it, with PLUGIN_CHAT_LINKED set.
@@ -203,6 +208,10 @@ Security:
   document is removed now. Not in any release.
 
 Fixes:
+- Hub links: a chat line over about 1000 bytes, which any user could send, made
+  the receiving hub drop the link. Links now carry anything a client can send.
+  A burst the peer's socket did not take at once, such as a large roster, was
+  cut off mid-line; it is now queued.
 - The reg_server_url example used an http:// URL, which the hub refuses
   (#136).
 - The Windows file_acl example lost its backslashes when parsed; every

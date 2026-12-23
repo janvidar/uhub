@@ -2,6 +2,8 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include "system.h"
 #include "util/memory.h"
@@ -11,6 +13,7 @@
 #include "network/network.h"
 #include "network/connection.h"
 #include "network/ipcalc.h"
+#include "network/timeout.h"
 #include "core/auth.h"
 #include "core/config.h"
 #include "core/eventid.h"
@@ -327,6 +330,9 @@ static void lt_sendf(const char* fmt, const char* a)
 	lt_send(line);
 }
 
+/* What the test peer acknowledges with; a newer peer adds its instance id. */
+static const char* lt_lack = "LACK\n";
+
 /* The hub accepts the connection; the test is the connecting peer. Adds a
    link to whatever is already there. */
 static int lt_server_handshake_add(void)
@@ -345,7 +351,7 @@ static int lt_server_handshake_add(void)
 	lt_sendf("LRES %s\n", resp);
 	if (!lt_find("LACK", NULL, 0))
 		return 0;
-	lt_send("LACK\n");
+	lt_send(lt_lack);
 	if (!lt_established())
 		return 0;
 	lt_clear();
@@ -368,13 +374,13 @@ static void lt_swap(struct lt_peer* other)
 
 /* The hub opened the connection; the test is the accepting peer. Adds a link
    to whatever is already there. */
-static int lt_client_handshake_add(void)
+static int lt_client_handshake_answer(void)
 {
 	char client_nonce[LINK_NONCE_LEN + 8];
 	char resp[LINK_AUTH_RESPONSE_LEN + 8];
 	char expect[LINK_AUTH_RESPONSE_LEN + 1];
 
-	if (!lt_attach(1) || !lt_find("LCHA ", client_nonce, sizeof(client_nonce)))
+	if (!lt_find("LCHA ", client_nonce, sizeof(client_nonce)))
 		return 0;
 	lt_sendf("LCHA %s\n", LT_PEER_NONCE);
 	link_auth_response(LT_SECRET, client_nonce, LT_PEER_NONCE, 1, expect);
@@ -384,11 +390,16 @@ static int lt_client_handshake_add(void)
 	lt_sendf("LRES %s\n", resp);
 	if (!lt_find("LACK", NULL, 0))
 		return 0;
-	lt_send("LACK\n");
+	lt_send(lt_lack);
 	if (!lt_established())
 		return 0;
 	lt_clear();
 	return 1;
+}
+
+static int lt_client_handshake_add(void)
+{
+	return lt_attach(1) && lt_client_handshake_answer();
 }
 
 static int lt_client_handshake(void)
@@ -613,6 +624,350 @@ EXO_TEST(link_hs_oversized_line_closes, {
 	big[sizeof(big) - 1] = 0;
 	lt_send(big);
 	return lt_p.closed;
+});
+
+/* -------------------------------------------------------------------------
+ * Long lines, and a peer that reads slowly
+ * ------------------------------------------------------------------------- */
+
+static int  lt_add_local_users(void);
+static void lt_remove_local_users(void);
+static int  lt_queued(struct hub_user* user, const char* prefix);
+static struct hub_user* lt_local_target;
+static struct hub_user* lt_local_op;
+
+#define LT_REMOTE_INF "LINF BINF QAAD IDBN7ZMSLIEBL53OPTM7WXGSTXUS3XOY6KQS5LBGX NIremote\n"
+
+/* prefix, n times c, and a newline; free with hub_free. */
+static char* lt_long_line(const char* prefix, char c, size_t n)
+{
+	size_t plen = strlen(prefix);
+	char* line = hub_malloc(plen + n + 2);
+	memcpy(line, prefix, plen);
+	memset(line + plen, c, n);
+	line[plen + n] = '\n';
+	line[plen + n + 1] = 0;
+	return line;
+}
+
+/* Send n bytes of text from a remote user, in pieces; returns whether the link
+   survived and the local user got it. */
+static int lt_long_chat(size_t n)
+{
+	char* line = NULL;
+	char* expect = NULL;
+	size_t off;
+	size_t len;
+	int ok = 0;
+	if (!lt_server_handshake() || !lt_add_local_users())
+		goto done;
+	lt_send(LT_REMOTE_INF);
+	line = lt_long_line("LRTE BMSG QAAD ", 'x', n);
+	len = strlen(line);
+	for (off = 0; off < len; off += 7000)
+	{
+		char part[7001];
+		size_t m = len - off < 7000 ? len - off : 7000;
+		memcpy(part, line + off, m);
+		part[m] = 0;
+		lt_send(part);
+	}
+	expect = lt_long_line("BMSG QAAD ", 'x', n);
+	expect[strlen(expect) - 1] = 0;
+	ok = !lt_p.closed && lt_queued(lt_local_target, expect);
+done:
+	hub_free(line);
+	hub_free(expect);
+	link_stop(lt_hub);
+	lt_remove_local_users();
+	return ok;
+}
+
+/* Anything a user may say has to cross: a line the peer refuses takes the
+   whole link down with it. */
+EXO_TEST(link_long_chat_1500,  { return lt_long_chat(1500); });
+EXO_TEST(link_long_chat_60000, { return lt_long_chat(60000); });
+
+/* There is still a limit. */
+EXO_TEST(link_endless_line_closes, {
+	char* part = lt_long_line("", 'x', 8000);
+	int i;
+	part[8000] = 0;
+	if (!lt_server_handshake())
+	{
+		hub_free(part);
+		return 0;
+	}
+	for (i = 0; i < 7; i++)
+		lt_send(part);
+	if (!lt_p.closed)
+		for (i = 0; i < 3; i++)
+			lt_send(part);
+	hub_free(part);
+	return lt_p.closed;
+});
+
+EXO_TEST(link_empty_line_ignored, {
+	if (!lt_server_handshake())
+		return 0;
+	lt_send("\n");
+	return !lt_p.closed;
+});
+
+/* A peer that does not read for a while still gets every line whole and in
+   order once it does. */
+EXO_TEST(link_blocked_writes_resume, {
+	enum { lines = 40, text = 30000 };
+	static char buf[65536];
+	int i;
+	int idle = 0;
+	size_t pos = 0;      /* within the current line */
+	int line = 0;
+	int ok = 1;
+	if (!lt_server_handshake() || !lt_add_local_users())
+	{
+		lt_remove_local_users();
+		return 0;
+	}
+	for (i = 0; i < lines; i++)
+	{
+		char* s = lt_long_line("BMSG AAAE ", (char) ('A' + i % 26), text);
+		struct adc_message* msg = adc_msg_create(s);
+		msg->source = lt_local_op->id.sid;
+		link_relay_broadcast(lt_hub, msg);
+		adc_msg_free(msg);
+		hub_free(s);
+	}
+	while (ok && line < lines && idle < 5)
+	{
+		ssize_t n = read(lt_p.fd, buf, sizeof(buf));
+		ssize_t k;
+		if (n <= 0)
+		{
+			idle++;
+			net_con_callback(lt_p.con, NET_EVENT_WRITE);
+			continue;
+		}
+		idle = 0;
+		for (k = 0; k < n && ok; k++)
+		{
+			static const char head[] = "LRTE BMSG AAAE ";
+			const size_t hlen = sizeof(head) - 1;
+			char want = pos < hlen ? head[pos] : pos < hlen + text ? (char) ('A' + line % 26) : '\n';
+			ok = buf[k] == want;
+			if (want == '\n')
+			{
+				line++;
+				pos = 0;
+			}
+			else
+				pos++;
+		}
+	}
+	link_stop(lt_hub);
+	lt_remove_local_users();
+	return ok && line == lines;
+});
+
+/* -------------------------------------------------------------------------
+ * Outbound links are retried, and two hubs keep one link
+ * ------------------------------------------------------------------------- */
+
+static char lt_peer_path[64];
+
+/* Listen where link_peer points. Returns the socket, or -1. */
+static int lt_listen(void)
+{
+	struct sockaddr_un addr;
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	strcpy(addr.sun_path, lt_peer_path);
+	unlink(lt_peer_path);
+	if (fd == -1 || bind(fd, (struct sockaddr*) &addr, sizeof(addr)) != 0 || listen(fd, 4) != 0)
+	{
+		if (fd != -1)
+			close(fd);
+		return -1;
+	}
+	fcntl(fd, F_SETFL, O_NONBLOCK);
+	return fd;
+}
+
+/* Restart linking with link_peer set to a socket nobody listens on yet. */
+static void lt_dial_start(void)
+{
+	snprintf(lt_peer_path, sizeof(lt_peer_path), "/tmp/uhub-lt-%d.sock", (int) getpid());
+	unlink(lt_peer_path);
+	lt_fresh();
+	hub_free(lt_hub->config->link_peer);
+	lt_hub->config->link_peer = hub_strdup(lt_peer_path);
+	link_start(lt_hub);
+}
+
+static void lt_tick(struct timeout_evt* evt)
+{
+	(void) evt;
+}
+
+/* One round of the event loop. It waits for the next timer, and there may be
+   none for two minutes, so bring one along. */
+static void lt_loop_once(void)
+{
+	struct timeout_evt tick;
+	timeout_evt_initialize(&tick, lt_tick, NULL);
+	timeout_queue_insert(net_backend_get_timeout_queue(), &tick, 1);
+	net_backend_process();
+	if (timeout_evt_is_scheduled(&tick))
+		timeout_queue_remove(net_backend_get_timeout_queue(), &tick);
+}
+
+/* Run the event loop until the hub dials us, at most `seconds`. Its end of the
+   connection is driven by the loop, not by lt_send(). */
+static int lt_dialled(int listener, int seconds)
+{
+	const time_t end = time(NULL) + seconds;
+	do
+	{
+		int fd = accept(listener, NULL, NULL);
+		if (fd != -1)
+		{
+			fcntl(fd, F_SETFL, O_NONBLOCK);
+			lt_peer_close();
+			lt_p.fd = fd;
+			return 1;
+		}
+		usleep(20000);
+		lt_loop_once();
+	} while (time(NULL) <= end);
+	return 0;
+}
+
+/* Run the loop until the hub has sent a line starting with prefix. */
+static int lt_loop_until(const char* prefix, char* out, size_t outsz)
+{
+	int i;
+	for (i = 0; i < 5; i++)
+	{
+		lt_drain();
+		if (prefix ? lt_find(prefix, out, outsz) : lt_p.closed)
+			return 1;
+		lt_loop_once();
+	}
+	return 0;
+}
+
+static int lt_put(const char* line)
+{
+	return write(lt_p.fd, line, strlen(line)) == (ssize_t) strlen(line);
+}
+
+/* Play the accepting peer on a connection the hub dialled. */
+static int lt_dialled_handshake(const char* lack)
+{
+	char client_nonce[LINK_NONCE_LEN + 8];
+	char resp[LINK_AUTH_RESPONSE_LEN + 8];
+	char line[128];
+	if (!lt_loop_until("LCHA ", client_nonce, sizeof(client_nonce)))
+		return 0;
+	link_auth_response(LT_SECRET, client_nonce, LT_PEER_NONCE, 0, resp);
+	snprintf(line, sizeof(line), "LCHA %s\nLRES %s\n%s", LT_PEER_NONCE, resp, lack);
+	return lt_put(line) && lt_loop_until("LELC ", NULL, 0);
+}
+
+/* The peer is not up when the hub starts; and later it goes away. */
+EXO_TEST(link_outbound_retried, {
+	int listener;
+	int ok;
+	lt_dial_start();
+	listener = lt_listen();
+	ok = listener != -1
+		&& lt_dialled(listener, 4) && lt_dialled_handshake("LACK\n");
+	if (ok)
+	{
+		lt_peer_close();
+		ok = lt_dialled(listener, 6) && lt_dialled_handshake("LACK\n");
+	}
+	link_stop(lt_hub);
+	close(listener);
+	unlink(lt_peer_path);
+	return ok;
+});
+
+/* A stopped hub dials nobody. */
+EXO_TEST(link_stop_ends_retries, {
+	int listener;
+	int ok;
+	lt_dial_start();
+	link_stop(lt_hub);
+	listener = lt_listen();
+	ok = listener != -1 && !lt_dialled(listener, 2);
+	close(listener);
+	unlink(lt_peer_path);
+	return ok;
+});
+
+/* Any id is above, respectively below, the hub's own random one. */
+#define LT_LACK_HIGH "LACK ffffffffffffffff\n"
+#define LT_LACK_LOW  "LACK 0000000000000001\n"
+
+/* Two links to one hub: the hub with the lower id closes the second. */
+static int lt_second_link(const char* first, const char* second, int expect_closed)
+{
+	struct lt_peer other = { -1, 0, 0, {0}, 0 };
+	int ok;
+	int closed;
+	lt_fresh();
+	lt_lack = first;
+	ok = lt_server_handshake_add();
+	lt_swap(&other);
+	lt_lack = second;
+	closed = !lt_client_handshake_add() && lt_p.closed;
+	lt_lack = "LACK\n";
+	lt_swap(&other);              /* the first link stays either way */
+	lt_drain();
+	ok = ok && !lt_p.closed && closed == expect_closed;
+	lt_swap(&other);
+	lt_peer_close();
+	lt_swap(&other);
+	return ok;
+}
+
+EXO_TEST(link_duplicate_closed_by_lower_id, { return lt_second_link(LT_LACK_HIGH, LT_LACK_HIGH, 1); });
+EXO_TEST(link_duplicate_left_to_lower_id,   { return lt_second_link(LT_LACK_LOW, LT_LACK_LOW, 0); });
+EXO_TEST(link_two_peers_both_kept,          { return lt_second_link(LT_LACK_HIGH, LT_LACK_LOW, 0); });
+EXO_TEST(link_peers_without_id_both_kept,   { return lt_second_link("LACK\n", "LACK\n", 0); });
+
+/* The master may be reached over the link it opened, when our own to it was
+   the second one: it is still the hub link_peer names. And it is not dialled
+   again while that link is up. */
+EXO_TEST(link_master_on_inbound_link, {
+	static struct hub_user user;
+	int listener;
+	int ok;
+	lt_dial_start();
+	listener = lt_listen();
+	ok = listener != -1 && lt_dialled(listener, 4) && lt_dialled_handshake(LT_LACK_LOW);
+	lt_peer_close();
+	lt_loop_once();               /* the hub notices, and will dial again in a while */
+	lt_lack = LT_LACK_LOW;
+	ok = ok && lt_server_handshake_add();
+	lt_lack = "LACK\n";
+	if (ok)
+	{
+		struct lt_peer inbound = { -1, 0, 0, {0}, 0 };
+		memset(&user, 0, sizeof(user));
+		user.id.sid = string_to_sid("AAAB");
+		ok = link_auth_query(lt_hub, &user, "nick") == 1;
+		link_auth_pending_forget(&user);
+		lt_swap(&inbound);
+		ok = ok && !lt_dialled(listener, 4);
+		lt_swap(&inbound);
+	}
+	link_stop(lt_hub);
+	close(listener);
+	unlink(lt_peer_path);
+	return ok;
 });
 
 /* -------------------------------------------------------------------------
@@ -930,8 +1285,6 @@ EXO_TEST(link_unban_nick_with_spaces_propagates, {
 /* -------------------------------------------------------------------------
  * A peer speaks only for what it owns
  * ------------------------------------------------------------------------- */
-
-#define LT_REMOTE_INF "LINF BINF QAAD IDBN7ZMSLIEBL53OPTM7WXGSTXUS3XOY6KQS5LBGX NIremote\n"
 
 /* Local users AAAB (the recipient) and AAAE (an operator), routable by SID. */
 static struct hub_user* lt_local_target = 0;

@@ -197,7 +197,8 @@
 		<short>Upstream hub to link to (host:port)</short>
 		<description><![CDATA[
 			Address (host:port) of an upstream hub to establish a persistent link to, or a comma-separated
-			list of them. Empty disables outbound linking. A TCP link runs over TLS and needs the peer's
+			list of them. Empty disables outbound linking. A link that fails or is lost is dialled again,
+			after a second at first and then up to once a minute. A TCP link runs over TLS and needs the peer's
 			link key in link_keys; a peer beginning with "/" is a Unix socket (see link_socket), which
 			authenticates with link_secret instead.
 		]]></description>
