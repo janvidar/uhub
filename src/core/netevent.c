@@ -54,6 +54,9 @@ int handle_net_read(struct hub_user* user)
 	}
 	else if (size == 0)
 	{
+		/* Nothing new yet, as when only part of a TLS record has arrived. Keep
+		   the partial line taken off the queue above for the next read. */
+		ioq_recv_set(q, buf, buf_size);
 		return 0;
 	}
 	else

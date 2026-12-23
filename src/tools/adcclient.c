@@ -1566,7 +1566,12 @@ static ssize_t ADC_client_recv(struct ADC_client* client)
 	if (size < 0)
 		return -1;
 	else if (size == 0)
+	{
+		/* Nothing new yet, as when only part of a TLS record has arrived. Keep
+		   the partial line taken off the queue above for the next read. */
+		ioq_recv_set(q, buf, buf_size);
 		return 0;
+	}
 	else
 	{
 		char* lastPos = 0;

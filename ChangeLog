@@ -224,6 +224,9 @@ Fixes:
   for good: the signal handler logged as well.
 - A client whose first line reached the hub split over several TLS records was
   never answered.
+- Over TLS, the hub, uhub-seeder and uhub-fuse lost the start of a line when
+  the rest of it came in a TLS record that arrived in pieces; a client could
+  fail to log in because of it.
 - Every connection that timed out leaked a few bytes.
 - Hub links: a chat line over about 1000 bytes, which any user could send, made
   the receiving hub drop the link. Links now carry anything a client can send.

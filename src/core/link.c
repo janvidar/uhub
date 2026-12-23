@@ -406,6 +406,9 @@ static size_t link_send_limit(struct hub_link* link)
 
 static void link_buf_append(struct link_buf* b, const char* data, size_t len)
 {
+	if (!len)
+		return;
+
 	if (b->len + len > b->cap)
 	{
 		b->cap = MAX(b->cap * 2, b->len + len);
