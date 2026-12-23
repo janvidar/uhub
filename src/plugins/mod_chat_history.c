@@ -293,6 +293,55 @@ static int get_messages_callback(void* ptr, int argc, char **argv, char **colNam
 	return 0;
 }
 
+/* What a line of a message after its first starts with in the block below. */
+#define HISTORY_CONTINUATION "\n    | "
+
+/*
+ * The length of the line break at 'str', or 0 if there is none: a newline, and
+ * whatever else a client may show as one -- CR, VT, FF, and in UTF-8 NEL
+ * (U+0085) and the line and paragraph separators (U+2028, U+2029).
+ */
+static size_t line_break_length(const char* str)
+{
+	const unsigned char* s = (const unsigned char*) str;
+
+	if (s[0] == '\r' && s[1] == '\n')
+		return 2;
+	if (s[0] >= '\n' && s[0] <= '\r')
+		return 1;
+	if (s[0] == 0xc2 && s[1] == 0x85)
+		return 2;
+	if (s[0] == 0xe2 && s[1] == 0x80 && (s[2] == 0xa8 || s[2] == 0xa9))
+		return 3;
+	return 0;
+}
+
+/*
+ * Append a message (or a nick), marking each line of it after the first. The block sets the
+ * messages out one to a line, "[time] <nick> text", so a line of a message left
+ * at the margin could pose as something another user said.
+ */
+static void append_message_text(struct cbuffer* buf, const char* message)
+{
+	const char* start = message;
+	const char* pos = message;
+
+	while (*pos)
+	{
+		size_t len = line_break_length(pos);
+		if (!len)
+		{
+			pos++;
+			continue;
+		}
+		cbuf_append_bytes(buf, start, (size_t) (pos - start));
+		cbuf_append(buf, HISTORY_CONTINUATION);
+		pos += len;
+		start = pos;
+	}
+	cbuf_append(buf, start);
+}
+
 /**
  * Append the rows in 'found' to 'buf', oldest first, consuming the list.
  */
@@ -302,7 +351,11 @@ static void append_messages(struct cbuffer* buf, struct linked_list* found)
 
 	while (line)
 	{
-		cbuf_append_format(buf, "[%s] <%s> %s\n", line->time, line->from, line->message);
+		cbuf_append_format(buf, "[%s] <", line->time);
+		append_message_text(buf, line->from);
+		cbuf_append(buf, "> ");
+		append_message_text(buf, line->message);
+		cbuf_append(buf, "\n");
 		list_remove(found, line);
 		chat_history_line_free(line);
 		line = (struct chat_history_line*) list_get_last(found);
@@ -615,6 +668,7 @@ static struct chat_history_data* parse_config(const char* line, struct plugin_ha
 		{
 			if (!data->db)
 			{
+				file_create_private(cfg_settings_get_value(setting), 0600);
 				if (sqlite3_open(cfg_settings_get_value(setting), &data->db))
 				{
 					cfg_tokens_free(tokens);

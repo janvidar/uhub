@@ -1561,6 +1561,7 @@ static int seed_open_db(struct seed_cache* cache)
 
 	snprintf(path, sizeof(path), "%s/%s", cache->dir, SEED_DB_NAME);
 
+	file_create_private(path, 0600);
 	if (sqlite3_open_v2(path, &cache->db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK)
 	{
 		LOG_ERROR("seed: unable to open %s: %s", path,

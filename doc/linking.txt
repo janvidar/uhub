@@ -93,6 +93,10 @@ full roster (memory ~N x user state), and public chat crosses worker boundaries
 (one relayed copy per worker, fanned out in parallel). The ~1M SID ceiling is
 cluster-wide regardless of worker count.
 
+To reload the configuration, send SIGHUP to the master, which passes it on to
+every worker. The "workers" option itself is only read at startup, and !reload
+reloads just the worker it is given on.
+
 SO_REUSEPORT is enabled automatically when workers > 1. The standalone
 server_reuseport option exists for the advanced case of supervising the worker
 processes yourself (e.g. a systemd template); leaving it off by default avoids

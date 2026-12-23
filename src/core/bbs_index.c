@@ -24,6 +24,7 @@
 #include "core/bbs_index.h"
 #include "util/log.h"
 #include "util/memory.h"
+#include "util/misc.h"
 
 struct bbs_index
 {
@@ -76,6 +77,7 @@ struct bbs_index* bbs_index_open(const char* filename)
 		return NULL;
 	}
 
+	file_create_private(filename, 0600);
 	if (sqlite3_open(filename, &index->db) != SQLITE_OK)
 	{
 		LOG_ERROR("Unable to open the bulletin board index '%s': %s",

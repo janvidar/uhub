@@ -19,6 +19,7 @@
 
 #include "plugin_api/handle.h"
 #include "util/config_token.h"
+#include "util/log.h"
 #include "util/memory.h"
 #include "util/misc.h"
 #include <sqlite3.h>
@@ -55,6 +56,12 @@ static struct sql_data *parse_config(const char *line, struct plugin_handle *plu
 
         if (strcmp(cfg_settings_get_key(setting), "file") == 0) {
             if (!data->db) {
+                /* It holds passwords in clear text, as ADC requires. */
+                file_create_private(cfg_settings_get_value(setting), 0600);
+                if (file_is_world_readable(cfg_settings_get_value(setting)))
+                    LOG_WARN("%s holds passwords and can be read by every user on this machine. "
+                             "Run \"chmod o= %s\".",
+                             cfg_settings_get_value(setting), cfg_settings_get_value(setting));
                 if (sqlite3_open(cfg_settings_get_value(setting), &data->db)) {
                     sqlite3_close(data->db);
                     cfg_tokens_free(tokens);

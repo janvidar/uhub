@@ -19,6 +19,7 @@
 
 #include "system.h"
 #include "util/log.h"
+#include "util/misc.h"
 #include <locale.h>
 
 #ifndef WIN32
@@ -94,6 +95,8 @@ void hub_log_initialize(const char* file, int syslog)
 		return;
 	}
 
+	/* Addresses, nicks and, with the chat log, conversations. */
+	file_create_private(file, 0640);
 	logfile = fopen(file, "a");
 	if (!logfile)
 	{

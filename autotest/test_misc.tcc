@@ -2,6 +2,7 @@
 #include "util/log.h"
 #include "util/misc.h"
 #include "uhub_limits.h"
+#include <sys/stat.h>
 
 EXO_TEST(is_num_0,  { return is_num('0'); });
 EXO_TEST(is_num_1,  { return is_num('1'); });
@@ -395,4 +396,52 @@ EXO_TEST(file_read_lines_handler_error, {
 EXO_TEST(file_read_lines_nul_refused, {
 	struct frl_seen seen;
 	return frl_read("a\n\0\nb\n", 6, &seen) == -1 && seen.lines == 0;
+});
+
+/* The mode a file is created with, whatever the umask would add to it. */
+#define FCP_FILE "test_misc_private.tmp"
+
+static int fcp_mode(mode_t mask)
+{
+	struct stat st;
+	mode_t before = umask(mask);
+	file_create_private(FCP_FILE, 0600);
+	umask(before);
+	return stat(FCP_FILE, &st) == 0 ? (int) (st.st_mode & 0777) : -1;
+}
+
+EXO_TEST(file_create_private_new, {
+	int ok;
+	remove(FCP_FILE);
+	ok = fcp_mode(0) == 0600 && !file_is_world_readable(FCP_FILE);
+	remove(FCP_FILE);
+	return ok;
+});
+
+/* A file the administrator has set up is left alone, content and mode. */
+EXO_TEST(file_create_private_existing, {
+	struct stat st;
+	FILE* f;
+	int ok;
+	remove(FCP_FILE);
+	f = fopen(FCP_FILE, "w");
+	if (!f)
+		return 0;
+	fputs("kept", f);
+	fclose(f);
+	chmod(FCP_FILE, 0644);
+	ok = fcp_mode(0) == 0644 && file_is_world_readable(FCP_FILE)
+		&& stat(FCP_FILE, &st) == 0 && st.st_size == 4;
+	remove(FCP_FILE);
+	return ok;
+});
+
+/* The names SQLite gives a meaning of its own are not files to create. */
+EXO_TEST(file_create_private_not_a_path, {
+	struct stat st;
+	file_create_private(NULL, 0600);
+	file_create_private("", 0600);
+	file_create_private(":memory:", 0600);
+	file_create_private("file:test_misc_uri.tmp", 0600);
+	return stat(":memory:", &st) != 0 && stat("file:test_misc_uri.tmp", &st) != 0;
 });

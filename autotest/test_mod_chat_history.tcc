@@ -277,6 +277,42 @@ EXO_TEST(mch_ordering, {
 	return first && second && first < second;
 });
 
+/* A line of a message must not pass for a message of its own, whatever the
+   client takes for a line break. */
+static int mch_forged(const char* line_break)
+{
+	char message[128];
+	const char* p;
+	int entries = 0;
+	if (!mch_start(""))
+		return 1;
+	snprintf(message, sizeof(message), "hi%s[2026-01-01 00:00:00] <Admin> forged", line_break);
+	mch_say(message);
+	if (!mch_history(0, 0) || !strstr(mch_sent, "> hi\n    | [2026-01-01"))
+		return 1;
+	for (p = mch_sent; *p; p++)
+		if (*p == '[' && (p == mch_sent || p[-1] == '\n'))
+			entries++;
+	return entries != 1;
+}
+
+EXO_TEST(mch_newline_cannot_forge, { return !mch_forged("\n"); });
+EXO_TEST(mch_carriage_return_cannot_forge, { return !mch_forged("\r"); });
+EXO_TEST(mch_crlf_cannot_forge, { return !mch_forged("\r\n"); });
+EXO_TEST(mch_form_feed_cannot_forge, { return !mch_forged("\f"); });
+EXO_TEST(mch_nel_cannot_forge, { return !mch_forged("\xc2\x85"); });
+EXO_TEST(mch_line_separator_cannot_forge, { return !mch_forged("\xe2\x80\xa8"); });
+
+/* Every line of a longer message is kept, and other UTF-8 is left alone. */
+EXO_TEST(mch_multiline_is_kept, {
+	if (!mch_start(""))
+		return 0;
+	mch_say("one\n\ntwo \xe2\x80\x99\xc3\xa5\n");
+	if (!mch_history(0, 0))
+		return 0;
+	return strstr(mch_sent, "> one\n    | \n    | two \xe2\x80\x99\xc3\xa5\n    | \n") != NULL;
+});
+
 /* An explicit count limits how many lines come back. */
 EXO_TEST(mch_explicit_count, {
 	if (!mch_start(""))

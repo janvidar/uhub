@@ -151,7 +151,10 @@ static const char* validate_password(const char* password)
 
 static void open_database()
 {
-	int res = sqlite3_open(filename, &db);
+	int res;
+
+	file_create_private(filename, 0600);
+	res = sqlite3_open(filename, &db);
 
 	if (res)
 	{

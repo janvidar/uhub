@@ -58,7 +58,7 @@ static int log_open_file(struct plugin_handle* plugin, struct log_data* data)
 {
 	(void) plugin;
 	int flags = O_CREAT | O_APPEND | O_WRONLY;
-	data->fd = open(data->logfile, flags, 0664);
+	data->fd = open(data->logfile, flags, 0640);
 	return (data->fd != -1);
 }
 

@@ -228,6 +228,22 @@ Security:
 - A connection that sent one to three bytes, or whose TLS handshake failed,
   kept the hub at full CPU until it timed out. uhub-seeder did the same for a
   partial TLS handshake.
+- A TLS server that accepted a connection and then stayed silent kept
+  uhub-seeder, uhub-fuse or a hub making an outgoing link or hub-list
+  registration at 100% CPU. The seeder and uhub-fuse now also give a hub 60
+  seconds to complete the login.
+- A hub could crash uhub-seeder by sending more lines after a login error.
+- uhub-fuse served its download cache to any user on the hub who knew a file's
+  hash. It now serves nothing, as its documentation says.
+- SIGHUP killed the master of a multi-worker hub and left its workers running
+  without it. The master now passes it on, and every worker reloads.
+- A chat message with line breaks in it could pose as other users' messages in
+  the chat history. Its further lines are now marked with "|".
+- Databases, logs and the board index were created with whatever permissions
+  the umask allowed. New databases are now 0600 and new logs 0640; existing
+  files keep their mode, and mod_auth_sqlite warns if every local user can read
+  its database, which holds passwords. A log reader that relied on 0644 needs
+  the hub's group.
 
 - Policy plugins (mod_chat_is_privileged, mod_no_guest_downloads, mod_chat_only,
   scripts) could be bypassed. Feature-cast chat (FMSG) now counts as main chat

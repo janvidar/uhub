@@ -37,6 +37,40 @@ int uhub_mkdir(const char* path, mode_t mode)
 #endif
 }
 
+void file_create_private(const char* path, mode_t mode)
+{
+#ifdef WIN32
+	(void) path;
+	(void) mode;
+#else
+	struct stat st;
+	int fd;
+
+	if (!path || !*path || *path == ':' || strncmp(path, "file:", 5) == 0)
+		return;
+
+	/* An existing file must not even be opened: closing it again would drop
+	   the locks SQLite holds on it elsewhere in this process. */
+	if (stat(path, &st) == 0 || errno != ENOENT)
+		return;
+
+	fd = open(path, O_WRONLY | O_CREAT, mode);
+	if (fd != -1)
+		close(fd);
+#endif
+}
+
+int file_is_world_readable(const char* path)
+{
+#ifdef WIN32
+	(void) path;
+	return 0;
+#else
+	struct stat st;
+	return path && stat(path, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & S_IROTH);
+#endif
+}
+
 int is_space(char c)
 {
 	if (c == ' ') return 1;
