@@ -51,6 +51,19 @@
 /** Seconds between re-asking about a hash nobody has answered for. */
 #define FS_RETRY_INTERVAL 15
 
+/** Downloads under way before one that nobody waits for makes room for the next. */
+#define FS_MAX_ACTIVE 4
+
+/** What the cache itself takes at once: room for every download that has a reader. */
+#define FS_MAX_INGEST 16
+
+/** Bytes per second below which a download is not worth holding on to. */
+#define FS_MIN_RATE (16 * 1024)
+
+/** Peers remembered per wanted file: who else offered it, and who failed. */
+#define FS_MAX_OFFERS 8
+#define FS_MAX_FAILED 16
+
 /** Peers whose file list is held at once. */
 #define FS_MAX_FILELISTS 8
 
@@ -70,6 +83,20 @@ enum fs_want_state
 	FS_WANT_ASKED,       /** A CTM is out; waiting for the peer to dial in. */
 };
 
+/** A peer that answered the search while another was being asked. */
+struct fs_offer
+{
+	char cid[MAX_CID_LEN + 1];
+	uint64_t size;
+};
+
+/** A peer not to ask again. */
+struct fs_failed
+{
+	char cid[MAX_CID_LEN + 1];
+	int bad;             /** It sent something else than what was asked for. */
+};
+
 /**
  * One hash somebody is waiting for.
  *
@@ -84,12 +111,23 @@ struct fs_want
 	struct fs_task* waiters;
 	time_t deadline;
 	time_t next_attempt;
-	sid_t asked;         /** Who the outstanding CTM went to. */
-	uint64_t size;       /** As announced in the search result; 0 if unknown. */
 
-	/** Whom to ask before asking everybody, and whether we have. */
-	char from_cid[MAX_CID_LEN + 1];
-	int asked_source;
+	/** The request that is out, in FS_WANT_ASKED: to whom, and its token. */
+	char asked_cid[MAX_CID_LEN + 1];
+	char token[SEED_TOKEN_MAX + 1];
+	uint64_t got;            /** Bytes received when next_attempt was last set. */
+
+	int searched;            /** The hub has been asked who has it. */
+	int got_junk;            /** Some peer sent something else under this hash. */
+
+	/** What the rate is measured from when the deadline comes. */
+	time_t since;
+	uint64_t since_got;
+
+	struct fs_offer offers[FS_MAX_OFFERS];
+	size_t num_offers;
+	struct fs_failed failed[FS_MAX_FAILED];
+	size_t num_failed;       /** All that ever failed; the oldest are overwritten. */
 };
 
 /** A file list being fetched from one peer. */
@@ -98,6 +136,7 @@ struct fs_filelist_want
 	int used;
 	char cid[MAX_CID_LEN + 1];
 	struct fs_task* waiters;
+	char token[SEED_TOKEN_MAX + 1];
 	time_t asked;           /** When the request went out; see files_adopt(). */
 	time_t deadline;
 };
@@ -163,13 +202,29 @@ static struct fs_want* want_alloc(struct fs_transfer* t)
 	return NULL;
 }
 
-/** Answer everybody waiting for this hash, and let the slot go. */
-static void want_finish(struct fs_transfer* t, struct fs_want* want, int result)
+/* A request to a peer is a grant until the peer connects, and a connection from
+   then on. @p out_got receives how much of the file has come. */
+static int request_is_open(struct fs_transfer* t, const char* token, time_t now, uint64_t* out_got)
+{
+	return seed_cc_download_progress(token, out_got) || seed_grant_check(t->grants, token, NULL, now, NULL);
+}
+
+static void request_drop(struct fs_transfer* t, char* token)
+{
+	if (!*token)
+		return;
+
+	seed_grant_release(t->grants, token);
+	seed_cc_download_cancel(token);
+	token[0] = '\0';
+}
+
+/** Answer everybody waiting for this hash. */
+static void want_wake(struct fs_transfer* t, struct fs_want* want, int result)
 {
 	struct fs_task* task = want->waiters;
 
 	want->waiters = NULL;
-	want->state = FS_WANT_FREE;
 
 	while (task)
 	{
@@ -183,12 +238,111 @@ static void want_finish(struct fs_transfer* t, struct fs_want* want, int result)
 	}
 }
 
+/** Give up the download, if one is under way, and let the slot go. */
+static void want_free(struct fs_transfer* t, struct fs_want* want)
+{
+	request_drop(t, want->token);
+	want->state = FS_WANT_FREE;
+}
+
+static void want_finish(struct fs_transfer* t, struct fs_want* want, int result)
+{
+	want_wake(t, want, result);
+	want_free(t, want);
+}
+
+/** Measure the rate of the download from here on. */
+static void want_measure(struct fs_want* want, time_t now)
+{
+	want->since = now;
+	seed_cc_download_progress(want->token, &want->since_got);
+}
+
+/**
+ * The time is up for whoever is waiting.
+ *
+ * A download that is getting somewhere goes on without them: it ends up in the
+ * cache, where the next attempt finds it. One that is not is ended, or a few
+ * peers sending a byte now and then could hold every download there is room for.
+ */
+static void want_expire(struct fs_transfer* t, struct fs_want* want, int error, time_t now)
+{
+	uint64_t got = 0;
+
+	want_wake(t, want, error);
+
+	if (want->state == FS_WANT_ASKED && seed_cc_download_progress(want->token, &got) &&
+	    got >= want->since_got + (uint64_t) FS_MIN_RATE * (uint64_t) (now - want->since))
+	{
+		want->deadline = now + t->timeout;
+		want_measure(want, now);
+		return;
+	}
+	want_free(t, want);
+}
+
+/**
+ * Before asking for one more file: with enough under way already, drop the
+ * oldest download that no reader is waiting for.
+ */
+static void wants_make_room(struct fs_transfer* t)
+{
+	struct fs_want* oldest = NULL;
+	size_t active = 0;
+	size_t n;
+
+	for (n = 0; n < FS_MAX_FILELISTS; n++)
+		if (t->list_wants[n].used)
+			active++;
+
+	for (n = 0; n < FS_MAX_WANTS; n++)
+	{
+		struct fs_want* want = &t->wants[n];
+
+		if (want->state != FS_WANT_ASKED)
+			continue;
+
+		active++;
+		if (!want->waiters && (!oldest || want->since < oldest->since))
+			oldest = want;
+	}
+
+	if (active >= FS_MAX_ACTIVE && oldest)
+	{
+		LOG_INFO("fuse: dropping the download of TTH=%s, which nobody waits for", oldest->tth);
+		want_free(t, oldest);
+	}
+}
+
+static int want_has_failed(const struct fs_want* want, const char* cid)
+{
+	size_t n;
+
+	for (n = 0; n < MIN(want->num_failed, (size_t) FS_MAX_FAILED); n++)
+		if (strcmp(want->failed[n].cid, cid) == 0)
+			return 1;
+	return 0;
+}
+
+/** Forget who failed, except for those that sent junk. */
+static void want_forgive(struct fs_want* want)
+{
+	size_t count = MIN(want->num_failed, (size_t) FS_MAX_FAILED);
+	size_t n;
+
+	want->num_failed = 0;
+	for (n = 0; n < count; n++)
+		if (want->failed[n].bad)
+			want->failed[want->num_failed++] = want->failed[n];
+}
+
 /**
  * Ask one peer for a hash directly.
  *
  * @return 1 if the request went out.
  */
-static int want_ask_peer(struct fs_transfer* t, struct fs_want* want, const char* cid, time_t now)
+static int want_ask_peer(struct fs_transfer* t, struct fs_want* want, const char* cid,
+                         uint64_t size, time_t now)
 {
 	struct fs_roster_user* user = fs_roster_by_cid(t->session->roster, cid);
 	struct fs_peer peer;
@@ -198,8 +352,11 @@ static int want_ask_peer(struct fs_transfer* t, struct fs_want* want, const char
 	if (!user || !fs_session_peer_by_sid(t->session, user->sid, &peer))
 		return 0;
 
-	if (!seed_cc_request_token(&t->policy, peer.cid, want->tth, want->size, NULL, token))
+	if (!seed_cc_request_token(&t->policy, peer.cid, want->tth, size, NULL, token))
+	{
+		LOG_DEBUG("fuse: no grant for TTH=%s from %s", want->tth, peer.cid);
 		return 0;
+	}
 
 	protocol = seed_cc_protocol_for_peer(&t->policy, peer.support, NULL);
 
@@ -209,8 +366,12 @@ static int want_ask_peer(struct fs_transfer* t, struct fs_want* want, const char
 		return 0;
 	}
 
+	wants_make_room(t);
 	want->state = FS_WANT_ASKED;
-	want->asked = peer.sid;
+	memcpy(want->asked_cid, peer.cid, sizeof(want->asked_cid));
+	memcpy(want->token, token, sizeof(want->token));
+	want->got = 0;
+	want->since_got = 0;
 	want->next_attempt = now + FS_RETRY_INTERVAL;
 	LOG_INFO("fuse: asked %s for TTH=%s (%s)", peer.cid, want->tth, protocol);
 	return 1;
@@ -223,14 +384,132 @@ static int want_ask_peer(struct fs_transfer* t, struct fs_want* want, const char
  * lets an answer be matched to the question without keeping a table of tokens
  * -- and a hash is already unique among the things we are asking about.
  */
+static void want_send_search(struct fs_transfer* t, struct fs_want* want)
+{
+	want->searched = 1;
+	if (!fs_session_send_search_tth(t->session, want->tth, want->tth))
+		LOG_DEBUG("fuse: unable to search for TTH=%s", want->tth);
+}
+
+/** Search, and wait for somebody to answer. */
 static void want_search(struct fs_transfer* t, struct fs_want* want, time_t now)
 {
 	want->state = FS_WANT_SEARCHING;
 	want->next_attempt = now + FS_RETRY_INTERVAL;
-	want->asked = 0;
+	want_send_search(t, want);
+}
 
-	if (!fs_session_send_search_tth(t->session, want->tth, want->tth))
-		LOG_DEBUG("fuse: unable to search for TTH=%s", want->tth);
+/** Remember that @p cid has the file too. */
+static void want_add_offer(struct fs_want* want, const char* cid, uint64_t size)
+{
+	size_t n;
+
+	if (want->num_offers == FS_MAX_OFFERS || strcmp(want->asked_cid, cid) == 0)
+		return;
+
+	for (n = 0; n < want->num_offers; n++)
+		if (strcmp(want->offers[n].cid, cid) == 0)
+			return;
+
+	snprintf(want->offers[n].cid, sizeof(want->offers[n].cid), "%s", cid);
+	want->offers[n].size = size;
+	want->num_offers++;
+}
+
+/**
+ * The peer that was asked did not deliver: go on with the next that offered the
+ * file, or look for another.
+ *
+ * @param bad it delivered something else, so it is not asked again at all.
+ */
+static void want_peer_failed(struct fs_transfer* t, struct fs_want* want, int bad, time_t now)
+{
+	struct fs_failed* failed = &want->failed[want->num_failed++ % FS_MAX_FAILED];
+
+	memcpy(failed->cid, want->asked_cid, sizeof(failed->cid));
+	failed->bad = bad;
+	want->got_junk |= bad;
+	want->asked_cid[0] = '\0';
+	request_drop(t, want->token);
+
+	/* It was only being finished for the cache. */
+	if (!want->waiters)
+	{
+		want_free(t, want);
+		return;
+	}
+
+	want->state = FS_WANT_SEARCHING;
+	while (want->num_offers)
+	{
+		struct fs_offer offer = want->offers[0];
+
+		want->num_offers--;
+		memmove(&want->offers[0], &want->offers[1], want->num_offers * sizeof(want->offers[0]));
+		if (!want_has_failed(want, offer.cid) && want_ask_peer(t, want, offer.cid, offer.size, now))
+			return;
+	}
+	want_search(t, want, now);
+}
+
+/** Look after one want: once a second. */
+static void want_tick(struct fs_transfer* t, struct fs_want* want, time_t now)
+{
+	uint64_t got = 0;
+
+	/*
+	 * A peer that never dials in produces no failure of its own -- there
+	 * is no event for "the connection I asked for never happened" -- so
+	 * the deadline is the only thing that ends this. Without it a cat on a
+	 * hash nobody has would block for ever.
+	 */
+	if (now >= want->deadline)
+	{
+		int error = want->got_junk ? -EIO : (want->state == FS_WANT_SEARCHING ? -ENOENT : -ETIMEDOUT);
+
+		if (want->waiters)
+			LOG_INFO("fuse: gave up on TTH=%s", want->tth);
+		want_expire(t, want, error, now);
+		return;
+	}
+
+	if (want->state == FS_WANT_SEARCHING)
+	{
+		if (now >= want->next_attempt)
+		{
+			/* Nobody else answered. Those who failed may do better this time. */
+			want_forgive(want);
+			want_search(t, want, now);
+		}
+		return;
+	}
+
+	/* The connection came and went without the file. */
+	if (!request_is_open(t, want->token, now, &got))
+	{
+		LOG_INFO("fuse: %s did not deliver TTH=%s", want->asked_cid, want->tth);
+		want_peer_failed(t, want, 0, now);
+		return;
+	}
+
+	if (now < want->next_attempt)
+		return;
+
+	if (got < want->got + (uint64_t) FS_MIN_RATE * FS_RETRY_INTERVAL)
+	{
+		/* Slow, or not here at all. Better to have it from somebody else, if
+		   there is anybody; until that is known it may go on. */
+		if (want->num_offers || !seed_cc_download_progress(want->token, NULL))
+		{
+			LOG_INFO("fuse: %s is not getting anywhere with TTH=%s", want->asked_cid, want->tth);
+			want_peer_failed(t, want, 0, now);
+			return;
+		}
+		if (!want->searched)
+			want_send_search(t, want);
+	}
+	want->got = got;
+	want->next_attempt = now + FS_RETRY_INTERVAL;
 }
 
 /* ------------------------------------------------------------ file lists */
@@ -487,6 +766,9 @@ int fs_transfer_request_range(struct fs_transfer* t, const char* cid, const char
 	if (!t)
 		return -ENODEV;
 
+	if (t->session->state != FS_SESSION_ONLINE)
+		return -ENOTCONN;
+
 	user = fs_roster_by_cid(t->session->roster, cid);
 	if (!user || !fs_session_peer_by_sid(t->session, user->sid, &peer))
 		return -ENOENT;
@@ -552,6 +834,9 @@ static void transfer_on_download(void* ptr, const char* tth, enum seed_error err
 	if (!want)
 		return;
 
+	/* The connection this came over is closed once this returns. */
+	want->token[0] = '\0';
+
 	if (err == SEED_OK)
 	{
 		LOG_INFO("fuse: TTH=%s is now cached", tth);
@@ -559,11 +844,14 @@ static void transfer_on_download(void* ptr, const char* tth, enum seed_error err
 		return;
 	}
 
-	/* The bytes arrived and were not what was asked for, or would not fit.
-	   Another peer offering the same hash would produce the same file, so
-	   there is nothing to retry. */
-	LOG_WARN("fuse: download of TTH=%s failed (%s)", tth, seed_error_string(err));
-	want_finish(t, want, -EIO);
+	LOG_WARN("fuse: download of TTH=%s from %s failed (%s)", tth, want->asked_cid, seed_error_string(err));
+
+	/* Something else than what was asked for says something about that peer and
+	   nothing about the others. Any other failure is on this side. */
+	if (err == SEED_ERR_TTH_MISMATCH)
+		want_peer_failed(t, want, 1, time(NULL));
+	else
+		want_finish(t, want, -EIO);
 }
 
 /* ------------------------------------------------------------ the listener */
@@ -746,7 +1034,7 @@ struct fs_transfer* fs_transfer_create(struct fs_session* session, const struct 
 	}
 	cache_cfg.max_entries = (size_t) config->max_entries;
 	cache_cfg.entry_ttl = 0;                /* Evict by size, not by age. */
-	cache_cfg.max_concurrent_ingest = 4;
+	cache_cfg.max_concurrent_ingest = FS_MAX_INGEST;
 	/* Any type: a filesystem serves whatever file the hash names, and a mount
 	   has no curated set of media types the way a seed cache does. */
 	cache_cfg.allowed_types = "*";
@@ -810,6 +1098,9 @@ void fs_transfer_destroy(struct fs_transfer* t)
 		return;
 
 	fs_transfer_abort_all(t, -ENOTCONN);
+	for (n = 0; n < FS_MAX_WANTS; n++)
+		if (t->wants[n].state != FS_WANT_FREE)
+			want_free(t, &t->wants[n]);
 
 	if (t->listener)
 		net_con_close(t->listener);
@@ -870,31 +1161,31 @@ int fs_transfer_want_from(struct fs_transfer* t, const char* tth, const char* ci
 		return -EACCES;
 
 	want = want_find(t, tth);
+	if (want && !want->waiters)
+	{
+		/* Still on its way for a reader who gave up: the clock starts again. */
+		want->deadline = now + t->timeout;
+		want_measure(want, now);
+	}
+
 	if (!want)
 	{
+		if (t->session->state != FS_SESSION_ONLINE)
+			return -ENOTCONN;
+
 		want = want_alloc(t);
 		if (!want)
 			return -EAGAIN;
 
 		memset(want, 0, sizeof(*want));
 		snprintf(want->tth, sizeof(want->tth), "%s", tth);
+		want->state = FS_WANT_SEARCHING;
 		want->deadline = now + t->timeout;
-
-		if (cid && *cid)
-			snprintf(want->from_cid, sizeof(want->from_cid), "%s", cid);
+		want->since = now;
 
 		/* Whoever is known to have it, before everybody who might. */
-		if (*want->from_cid)
-		{
-			want->asked_source = 1;
-
-			if (!want_ask_peer(t, want, want->from_cid, now))
-				want_search(t, want, now);
-		}
-		else
-		{
+		if (!cid || !*cid || !want_ask_peer(t, want, cid, 0, now))
 			want_search(t, want, now);
-		}
 	}
 
 	/* Everyone waiting for this hash is answered by the one download. */
@@ -1004,6 +1295,9 @@ int fs_transfer_want_filelist(struct fs_transfer* t, const char* cid, struct fs_
 		return FS_TASK_PARKED;
 	}
 
+	if (t->session->state != FS_SESSION_ONLINE)
+		return -ENOTCONN;
+
 	/* Only somebody who is here can be asked. */
 	{
 		struct fs_roster_user* user = fs_roster_by_cid(t->session->roster, cid);
@@ -1037,6 +1331,7 @@ int fs_transfer_want_filelist(struct fs_transfer* t, const char* cid, struct fs_
 	memset(want, 0, sizeof(*want));
 	want->used = 1;
 	snprintf(want->cid, sizeof(want->cid), "%s", cid);
+	memcpy(want->token, token, sizeof(want->token));
 	want->asked = now;
 	want->deadline = now + t->timeout;
 
@@ -1104,39 +1399,22 @@ void fs_transfer_on_search_result(struct fs_transfer* t, sid_t from, const char*
 {
 	struct fs_want* want;
 	struct fs_peer peer;
-	char token[SEED_TOKEN_MAX + 1];
-	const char* protocol;
 
 	if (!t)
 		return;
 
 	want = want_find(t, tth);
-	if (!want || want->state != FS_WANT_SEARCHING)
-		return;   /* Not asked for, or already being fetched from somebody. */
+	if (!want || !want->waiters)
+		return;   /* Not asked for, or only being finished for the cache. */
 
-	if (!fs_session_peer_by_sid(t->session, from, &peer))
+	if (!fs_session_peer_by_sid(t->session, from, &peer) || want_has_failed(want, peer.cid))
 		return;
 
-	want->size = size;
-
-	if (!seed_cc_request_token(&t->policy, peer.cid, tth, size, NULL, token))
-	{
-		LOG_DEBUG("fuse: no grant for TTH=%s from %s", tth, peer.cid);
-		return;
-	}
-
-	protocol = seed_cc_protocol_for_peer(&t->policy, peer.support, NULL);
-
-	if (!fs_session_send_ctm(t->session, from, protocol, t->port, token))
-	{
-		seed_grant_release(t->grants, token);
-		return;
-	}
-
-	want->state = FS_WANT_ASKED;
-	want->asked = from;
-	want->next_attempt = time(NULL) + FS_RETRY_INTERVAL;
-	LOG_INFO("fuse: asked %s for TTH=%s (%s)", peer.cid, tth, protocol);
+	/* Already being fetched from somebody: keep this one in case they fail. */
+	if (want->state == FS_WANT_ASKED)
+		want_add_offer(want, peer.cid, size);
+	else
+		want_ask_peer(t, want, peer.cid, size, time(NULL));
 }
 
 void fs_transfer_on_connect_req(struct fs_transfer* t, sid_t from, const char* protocol,
@@ -1180,35 +1458,28 @@ void fs_transfer_tick(struct fs_transfer* t)
 	{
 		struct fs_want* want = &t->wants[n];
 
-		if (want->state == FS_WANT_FREE)
-			continue;
-
-		/*
-		 * A peer that never dials in produces no failure of its own -- there
-		 * is no event for "the connection I asked for never happened" -- so
-		 * the deadline is the only thing that ends this. Without it a cat on a
-		 * hash nobody has would block for ever.
-		 */
-		if (now >= want->deadline)
-		{
-			LOG_INFO("fuse: gave up on TTH=%s", want->tth);
-			want_finish(t, want, want->state == FS_WANT_SEARCHING ? -ENOENT : -ETIMEDOUT);
-			continue;
-		}
-
-		if (now >= want->next_attempt)
-			want_search(t, want, now);
+		if (want->state != FS_WANT_FREE)
+			want_tick(t, want, now);
 	}
 
 	for (n = 0; n < FS_MAX_FILELISTS; n++)
 	{
 		struct fs_filelist_want* want = &t->list_wants[n];
 
+		if (!want->used)
+			continue;
+
 		/* One peer, one request, one deadline: there is nobody else to ask. */
-		if (want->used && now >= want->deadline)
+		if (now >= want->deadline)
 		{
 			LOG_INFO("fuse: %s never sent its file list", want->cid);
+			request_drop(t, want->token);
 			list_want_finish(t, want, -ETIMEDOUT);
+		}
+		else if (!request_is_open(t, want->token, now, NULL))
+		{
+			LOG_INFO("fuse: %s did not deliver its file list", want->cid);
+			list_want_finish(t, want, -EIO);
 		}
 	}
 
@@ -1219,6 +1490,7 @@ void fs_transfer_tick(struct fs_transfer* t)
 
 void fs_transfer_abort_all(struct fs_transfer* t, int error)
 {
+	time_t now = time(NULL);
 	size_t n;
 
 	if (!t)
@@ -1226,11 +1498,14 @@ void fs_transfer_abort_all(struct fs_transfer* t, int error)
 
 	for (n = 0; n < FS_MAX_WANTS; n++)
 		if (t->wants[n].state != FS_WANT_FREE)
-			want_finish(t, &t->wants[n], error);
+			want_expire(t, &t->wants[n], error, now);
 
 	for (n = 0; n < FS_MAX_FILELISTS; n++)
 		if (t->list_wants[n].used)
+		{
+			request_drop(t, t->list_wants[n].token);
 			list_want_finish(t, &t->list_wants[n], error);
+		}
 
 	for (n = 0; n < FS_MAX_STREAMS; n++)
 		fs_stream_abort(t->streams[n], error);

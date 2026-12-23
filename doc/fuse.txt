@@ -326,6 +326,11 @@ search comes back empty, or when the clock runs out. Nothing else on the mount
 is held up meanwhile -- other threads keep answering -- and a reader that gives
 up (^C) is let go at once rather than held for the rest of the timeout.
 
+A peer that sends something else than what was asked for, hangs up, or is very
+slow is passed over for the next one that offered the same file. When the hub
+connection is down or not yet logged in, a read that would have to fetch
+something fails at once with ENOTCONN; what is cached can still be read.
+
 The transfer machinery itself is uhub-seeder's, driven rather than
 reimplemented: seeder/cc.c speaks the client-to-client protocol, seeder/cache.c
 stores and verifies, seeder/grant.c decides which connection may do what. See

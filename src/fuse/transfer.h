@@ -85,7 +85,8 @@ extern const char* fs_transfer_support(struct fs_transfer* transfer);
  * Ask for @p tth, on behalf of a parked FUSE task.
  *
  * @return 0 when the content is already cached and @p task may be answered at
- *         once, FS_TASK_PARKED when it has been queued, or a negative errno.
+ *         once, FS_TASK_PARKED when it has been queued, or a negative errno:
+ *         -ENOTCONN when a fetch would have to start without a hub login.
  */
 extern int fs_transfer_want(struct fs_transfer* transfer, const char* tth, struct fs_task* task);
 
@@ -109,7 +110,8 @@ extern int fs_transfer_want_from(struct fs_transfer* transfer, const char* tth,
  * The task is the FUSE thread's stack and is about to go away, so it must not
  * be left where a completion could still write to it. If it was the only thing
  * waiting for that hash, the fetch is left running: the bytes are likely on
- * their way, and the next reader will find them cached.
+ * their way, and the next reader will find them cached. It ends if it gets
+ * nowhere by its deadline, or when others need the room.
  */
 extern void fs_transfer_abandon(struct fs_transfer* transfer, struct fs_task* task);
 
@@ -205,7 +207,9 @@ extern void fs_transfer_tick(struct fs_transfer* transfer);
 /**
  * Fail every parked task with @p error.
  *
- * Called when the mount is going away. A FUSE thread waiting for a download
+ * Called when the hub connection is lost and when the mount is going away. A
+ * download that is getting somewhere continues, for the cache; the rest are
+ * ended. A FUSE thread waiting for a download
  * that will now never happen would otherwise keep the filesystem busy and the
  * unmount blocked.
  */

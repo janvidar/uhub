@@ -53,7 +53,7 @@ struct timeout_evt;
 #define FS_RECONNECT_MAX 60
 
 /**
- * How often the session timer comes round when there is no transfer machinery
+ * How often the session's tick comes round when there is no transfer machinery
  * to service. A mount with a transfer port ticks once a second because
  * fs_transfer_tick() has deadlines to watch; without one the only periodic work
  * is noticing that a keepalive has come due, which does not need that
@@ -108,7 +108,8 @@ struct fs_session
 	   them. NULL when the mount was built without a transfer port. */
 	struct fs_transfer* transfer;
 
-	struct timeout_evt* timer;
+	struct timeout_evt* timer;   /** Counting down to a reconnect. */
+	struct timeout_evt* tick;    /** Periodic, from start to stop. */
 	size_t backoff;
 
 	/**

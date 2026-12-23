@@ -41,7 +41,6 @@
 #define FS_CLIENT_DESCRIPTION "filesystem"
 
 static void session_schedule_reconnect(struct fs_session* session);
-static void session_schedule_tick(struct fs_session* session);
 
 /** Replace a stored string with a copy of @p value (which may be NULL). */
 static void set_string(char** target, const char* value)
@@ -208,7 +207,6 @@ static int session_callback(struct ADC_client* client, enum ADC_client_callback_
 			session->backoff = 0;
 			LOG_INFO("Logged in to %s as %s", session->address, session->nick);
 			session_log_event(session, "connected to %s", session->address);
-			session_schedule_tick(session);
 			break;
 
 		case ADC_CLIENT_DISCONNECTED:
@@ -538,16 +536,34 @@ static size_t session_tick_interval(struct fs_session* session)
 	return session->transfer ? 1 : FS_TICK_IDLE;
 }
 
-/** Keep the tick going while there is a hub to talk to. */
 static void session_schedule_tick(struct fs_session* session)
 {
 	struct timeout_queue* queue = net_backend_get_timeout_queue();
 
-	if (!queue || !session->timer)
+	if (queue && !timeout_evt_is_scheduled(session->tick))
+		timeout_queue_insert(queue, session->tick, session_tick_interval(session));
+}
+
+/**
+ * The keepalive, and the transfer layer's deadlines and retries. This runs for
+ * as long as the session does, whatever becomes of the hub connection: a reader
+ * is waiting for one of those deadlines even if the hub has gone quiet halfway
+ * through a login.
+ */
+static void session_tick_cb(struct timeout_evt* evt)
+{
+	struct fs_session* session = (struct fs_session*) evt->ptr;
+
+	if (!session->running)
 		return;
 
-	if (!timeout_evt_is_scheduled(session->timer))
-		timeout_queue_insert(queue, session->timer, session_tick_interval(session));
+	if (session->state == FS_SESSION_ONLINE)
+		ADC_client_keepalive(session->client, session->keepalive);
+
+	if (session->transfer)
+		fs_transfer_tick(session->transfer);
+
+	session_schedule_tick(session);
 }
 
 /* ------------------------------------------------------------- reconnecting */
@@ -567,44 +583,14 @@ static void session_connect(struct fs_session* session)
 	}
 }
 
-/**
- * One timer for the whole session: the reconnect when offline, and the
- * keepalive and the transfer layer's deadlines and retries the rest of the
- * time. It reschedules itself for as long as there is a connection to look
- * after, and stops once there is nothing left to do for it.
- */
+/** Time to try the hub again. Not after a pinned keyprint that did not match:
+    that is not retried. */
 static void session_timer_cb(struct timeout_evt* evt)
 {
 	struct fs_session* session = (struct fs_session*) evt->ptr;
-	struct timeout_queue* queue;
 
-	if (!session->running)
-		return;
-
-	/* Offline is the reconnect's turn, and session_connect() schedules the
-	   next tick itself -- either a further backoff or, once the connection is
-	   up, the periodic one. */
-	if (session->state == FS_SESSION_OFFLINE)
-	{
+	if (session->running && session->state == FS_SESSION_OFFLINE)
 		session_connect(session);
-		return;
-	}
-
-	/* A pinned keyprint that did not match is not retried, so there is nothing
-	   left for the timer to come back for. */
-	if (session->state == FS_SESSION_FATAL)
-		return;
-
-	if (session->state == FS_SESSION_ONLINE)
-		ADC_client_keepalive(session->client, session->keepalive);
-
-	if (session->transfer)
-		fs_transfer_tick(session->transfer);
-
-	queue = net_backend_get_timeout_queue();
-
-	if (queue && !timeout_evt_is_scheduled(session->timer))
-		timeout_queue_insert(queue, session->timer, session_tick_interval(session));
 }
 
 static void session_schedule_reconnect(struct fs_session* session)
@@ -749,6 +735,7 @@ struct fs_session* fs_session_create(const struct fs_config* config)
 	session->chat_main = fs_chatlog_create(0);
 	session->chat_private = fs_chatlog_create(0);
 	session->timer = (struct timeout_evt*) hub_malloc_zero(sizeof(struct timeout_evt));
+	session->tick = (struct timeout_evt*) hub_malloc_zero(sizeof(struct timeout_evt));
 	session->keepalive = config->keepalive_interval;
 	session->mounted = time(NULL);
 
@@ -761,6 +748,7 @@ struct fs_session* fs_session_create(const struct fs_config* config)
 	}
 
 	timeout_evt_initialize(session->timer, session_timer_cb, session);
+	timeout_evt_initialize(session->tick, session_tick_cb, session);
 
 	session->bridge = fs_bridge_create(session);
 	if (!session->bridge)
@@ -819,17 +807,21 @@ void fs_session_set_transfer(struct fs_session* session, struct fs_transfer* tra
 	}
 }
 
+static void session_cancel_timer(struct timeout_evt* timer)
+{
+	struct timeout_queue* queue = net_backend_get_timeout_queue();
+
+	if (queue && timer && timeout_evt_is_scheduled(timer))
+		timeout_queue_remove(queue, timer);
+}
+
 void fs_session_destroy(struct fs_session* session)
 {
 	if (!session)
 		return;
 
-	if (session->timer && timeout_evt_is_scheduled(session->timer))
-	{
-		struct timeout_queue* queue = net_backend_get_timeout_queue();
-		if (queue)
-			timeout_queue_remove(queue, session->timer);
-	}
+	session_cancel_timer(session->timer);
+	session_cancel_timer(session->tick);
 
 	if (session->transfer)
 		fs_transfer_destroy(session->transfer);
@@ -845,6 +837,7 @@ void fs_session_destroy(struct fs_session* session)
 	fs_chatlog_destroy(session->chat_private);
 
 	hub_free(session->timer);
+	hub_free(session->tick);
 	hub_free(session->address);
 	hub_free(session->nick);
 	hub_free(session->password);
@@ -859,6 +852,7 @@ void fs_session_destroy(struct fs_session* session)
 int fs_session_start(struct fs_session* session)
 {
 	session->running = 1;
+	session_schedule_tick(session);
 	session_connect(session);
 	return 1;
 }
