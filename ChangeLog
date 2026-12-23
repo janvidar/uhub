@@ -286,6 +286,9 @@ Security:
   accounts were unavailable: an unreadable default users.db, a missing
   mod_auth_simple file, a damaged or locked mod_auth_sqlite database, or an
   auth_proxy hub without its master. Each now refuses, as described above.
+- #143: with a plugin that lets users change nick, a logged-in user could take
+  a banned, restricted or registered nick: only its spelling was checked. It is
+  now checked as at login, and a registered nick is out of reach.
 Fixes:
 - SIGTERM or SIGINT arriving while the hub was writing to its log could hang it
   for good: the signal handler logged as well.

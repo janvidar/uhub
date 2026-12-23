@@ -1246,6 +1246,32 @@ void hub_auth_proxy_resolve(struct hub_info* hub, struct hub_user* user, enum au
 }
 
 /*
+ * Whether a logged-in user may take this nick: it has to pass what a login under
+ * it would, short of asking for a password. A registered nick needs one, so it is
+ * out of reach unless it is the user's own in another spelling.
+ */
+static int nick_change_ok(struct hub_info* hub, const struct hub_user* user, const char* nick)
+{
+	/* A copy, since the user is indexed by the nick it has. */
+	struct hub_user as = *user;
+	struct auth_info info;
+
+	memcpy(as.id.nick, nick, strlen(nick) + 1);
+	if (check_acl(hub, &as, NULL) < 0)
+		return 0;
+
+	if (strcasecmp(user->id.nick, nick) == 0)
+		return 1;
+
+	/* Only the master knows which nicks are registered. */
+	if (hub->config->auth_proxy)
+		return 0;
+
+	memset(&info, 0, sizeof(info));
+	return plugin_auth_get_user(hub, nick, &info) == st_default;
+}
+
+/*
  * If user is in the connecting state, we need to do fairly
  * strict checking of all arguments.
  * This means we disconnect users when they provide invalid data
@@ -1342,10 +1368,10 @@ int hub_handle_info(struct hub_info* hub, struct hub_user* user, const struct ad
 		 * Post-login nick changes are disabled by default: the NI is stripped so
 		 * it is neither applied nor relayed. A plugin may opt one in per-change by
 		 * returning st_allow from on_change_nick, but only after the new nick has
-		 * passed the same validation as at login and does not collide with another
-		 * user. On success the nick is re-indexed and the NI is kept so it is
-		 * applied (user_update_info) and broadcast. Local scope only -- cluster
-		 * nick uniqueness across linked hubs is not consulted here.
+		 * passed the same checks as at login (see nick_change_ok) and does not
+		 * collide with another user. On success the nick is re-indexed and the NI
+		 * is kept so it is applied (user_update_info) and broadcast. Local scope
+		 * only -- cluster nick uniqueness across linked hubs is not consulted here.
 		 */
 		if (adc_msg_has_named_argument(cmd, ADC_INF_FLAG_NICK))
 		{
@@ -1358,6 +1384,7 @@ int hub_handle_info(struct hub_info* hub, struct hub_user* user, const struct ad
 				&& nick_length_ok(new_nick) == nick_ok
 				&& nick_bad_characters(new_nick) == nick_ok
 				&& nick_is_utf8(new_nick) == nick_ok
+				&& nick_change_ok(hub, user, new_nick)
 				&& plugin_change_nick(hub, user, new_nick) == st_allow
 				&& uman_change_nick(hub->users, user, new_nick) == 0)
 			{

@@ -3,6 +3,7 @@
 #include "util/memory.h"
 #include "adc/message.h"
 #include "adc/sid.h"
+#include "core/auth.h"
 #include "core/commands.h"
 #include "core/config.h"
 #include "core/hub.h"
@@ -84,6 +85,8 @@ EXO_SETUP({
 	config_defaults(hp_hub->config);
 	hp_hub->config->chat_timestamps = 0;
 	hp_hub->config->flood_ctl_interval = 0;
+	hp_hub->acl = (struct acl_handle*) hub_malloc_zero(sizeof(struct acl_handle));
+	acl_initialize(hp_hub->config, hp_hub->acl);
 	hp_hub->status = hub_status_running;
 	hp_hub->users = uman_init(0, 1);
 	hp_hub->write_queue = list_create();
@@ -119,6 +122,8 @@ EXO_TEARDOWN({
 	hub_free(hp_hub->plugins);
 	list_destroy(hp_hub->write_queue);
 	uman_shutdown(hp_hub->users);
+	acl_shutdown(hp_hub->acl);
+	hub_free(hp_hub->acl);
 	free_config(hp_hub->config);
 	hub_free(hp_hub->config);
 	hub_free(hp_hub);
@@ -300,4 +305,72 @@ EXO_TEST(policy_result_flood, {
 	hp_hub->config->flood_ctl_interval = 0;
 	flood_control_reset(&hp_from->flood_results);
 	return sent == 3 && tu_queue_count(hp_from) == 0;
+});
+
+/* -- a change of nick (#143) --------------------------------------------- */
+
+/* "Boss" is registered; anybody else is not. */
+static plugin_st hp_on_get_user(struct plugin_handle* p, const char* nick, struct auth_info* info)
+{
+	(void) p;
+	if (strcasecmp(nick, "Boss"))
+		return st_default;
+	snprintf(info->nickname, sizeof(info->nickname), "Boss");
+	info->credentials = auth_cred_admin;
+	return st_allow;
+}
+
+/* Nicks change only where a plugin allows it. */
+static plugin_st hp_on_change_nick(struct plugin_handle* p, struct plugin_user* who, const char* nick)
+{
+	(void) p; (void) who; (void) nick;
+	return st_allow;
+}
+
+/* Whether the user, called 'from', may become 'to'. */
+static int hp_rename(const char* from, const char* to)
+{
+	char line[128];
+	int ok;
+	hp_say(st_default, "BMSG AAAB x");
+	hp_plugin.funcs.auth_get_user = hp_on_get_user;
+	hp_plugin.funcs.on_change_nick = hp_on_change_nick;
+	uman_change_nick(hp_hub->users, hp_from, from);
+	user_set_info(hp_from, NULL);
+	snprintf(line, sizeof(line), "BINF AAAB NI%s\n", from);
+	hp_from->info = adc_msg_create(line);
+	snprintf(line, sizeof(line), "BINF AAAB NI%s", to);
+	tu_queue_clear(hp_to);
+	hub_handle_message(hp_hub, hp_from, line, strlen(line));
+	ok = !strcmp(hp_from->id.nick, to);
+	if (ok != (tu_queue_count(hp_to) > 0))
+		ok = -1; /* the others were told something else */
+	user_set_info(hp_from, NULL);
+	uman_change_nick(hp_hub->users, hp_from, "from");
+	hp_plugin.funcs.auth_get_user = NULL;
+	hp_plugin.funcs.on_change_nick = NULL;
+	return ok;
+}
+
+EXO_TEST(policy_rename_free_nick, { return hp_rename("from", "other") == 1; });
+EXO_TEST(policy_rename_registered_refused, { return hp_rename("from", "Boss") == 0 && hp_rename("from", "bOSS") == 0; });
+EXO_TEST(policy_rename_own_nick_other_case, { return hp_rename("boss", "Boss") == 1; });
+
+EXO_TEST(policy_rename_banned_refused, {
+	int ok;
+	acl_user_ban_nick(hp_hub->acl, "Troll");
+	list_append(hp_hub->acl->users_denied, hub_strdup("Hubmaster"));
+	ok = hp_rename("from", "Troll") == 0 && hp_rename("from", "Hubmaster") == 0;
+	acl_shutdown(hp_hub->acl);
+	acl_initialize(hp_hub->config, hp_hub->acl);
+	return ok;
+});
+
+/* Only the master knows which nicks are registered. */
+EXO_TEST(policy_rename_auth_proxy, {
+	int ok;
+	hp_hub->config->auth_proxy = 1;
+	ok = hp_rename("from", "other") == 0 && hp_rename("from", "FROM") == 1;
+	hp_hub->config->auth_proxy = 0;
+	return ok;
 });
