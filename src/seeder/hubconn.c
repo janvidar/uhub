@@ -89,6 +89,9 @@ struct seed_hub
 	time_t drop_window;        /** Start of the current dropped-request log window. */
 	unsigned int drop_logged;     /** Drops logged in that window. */
 	unsigned int drop_suppressed; /** Drops not logged in that window. */
+
+	time_t refusals_since; /* see seed_hub_send_refusal() */
+	int refusals;
 };
 
 static void seed_hub_open(struct seed_hub* hub);
@@ -904,6 +907,50 @@ int seed_hub_send_ctm(struct seed_hub* hub, sid_t to, const char* protocol, uint
 
 	ret = seed_hub_send(hub, ctm);
 	adc_msg_free(ctm);
+	return ret;
+}
+
+int seed_refusal_allowed(time_t* since, int* count, time_t now)
+{
+	/* A clock set back starts a new interval, rather than a long silence. */
+	if (now < *since || now - *since >= SEED_REFUSALS_INTERVAL)
+	{
+		*since = now;
+		*count = 0;
+	}
+	if (*count >= SEED_REFUSALS_MAX)
+		return 0;
+	(*count)++;
+	return 1;
+}
+
+int seed_hub_send_refusal(struct seed_hub* hub, sid_t to, int code, const char* text,
+	const char* protocol, const char* token)
+{
+	struct adc_message* sta;
+	char code_str[8];
+	char* escaped;
+	int ret;
+
+	if (!hub || !hub->logged_in || !text || !protocol || !token)
+		return 0;
+
+	if (!seed_refusal_allowed(&hub->refusals_since, &hub->refusals, time(NULL)))
+		return 0;
+
+	escaped = adc_msg_escape(text);
+	sta = adc_msg_construct_source_dest(ADC_CMD_DSTA, seed_hub_own_sid(hub), to,
+		32 + strlen(escaped) + SEED_PROTOCOL_MAX + SEED_TOKEN_MAX);
+
+	snprintf(code_str, sizeof(code_str), "1%02d", code); /* recoverable */
+	adc_msg_add_argument(sta, code_str);
+	adc_msg_add_argument(sta, escaped);
+	hub_free(escaped);
+	adc_msg_add_named_argument(sta, ADC_INF_FLAG_TOKEN, token);
+	adc_msg_add_named_argument(sta, ADC_STA_FLAG_PROTOCOL, protocol);
+
+	ret = seed_hub_send(hub, sta);
+	adc_msg_free(sta);
 	return ret;
 }
 

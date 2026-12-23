@@ -333,7 +333,7 @@ All of this is ordinary ADC. The seeder speaks it as a client; nothing below
 requires hub cooperation beyond routing the messages.
 
 The client-to-client protocol strings are "ADC/1.0" for a plain connection and
-"ADCS/0.10" for a TLS one, and nothing else is accepted. ("ADCS" on its own is
+"ADCS/0.10" or "ADCS/1.0" for a TLS one, and nothing else is accepted. ("ADCS" on its own is
 a feature token in the INF, advertising that the seeder can do TLS transfers; it
 is not a protocol string and is never sent as one. Older clients spell that
 token "ADC0", from before ADCS 1.0 -- the same vintage as the "0.10" above. The
@@ -348,11 +348,14 @@ plainly, before the traces:
   * The side that dialled sends CSUP first. The side that accepted answers with
     its own CSUP.
 
-  * The side that was CONNECTED TO sends its CINF first. It does not wait for
-    the other end's CINF, and it sends this before anything has been
-    authorised -- which is safe, because a CINF discloses only a CID that is
-    already public in the user list, and nothing is served until the token is
-    checked.
+  * The seeder never waits for the other end's CINF before sending its own. ADC
+    has the dialler send its CINF first, right after the CSUPs, and DC++ answers
+    only once it has seen the token in it. So when the seeder dialled, its CINF
+    must go out at once. When it was connected to it could wait, but older
+    QuickDC versions wait for the accepting side, so it does not. Sending it
+    before anything has been authorised is safe: a CINF discloses only a CID
+    that is already public in the user list, and nothing is served until the
+    token or the CID is checked.
 
   * The token travels with whichever side received the connect request -- that
     is, the side that dialled. It appears as TO<token> in that side's CINF. The
@@ -379,7 +382,7 @@ The poster connects to the address and port in the CTM. From there:
 
   poster -> seeder   CSUP ADBASE ADTIGR          (the dialler speaks first)
   seeder -> poster   CSUP ADBASE ADTIGR
-  seeder -> poster   CINF ID<seeder CID>         (connected-to side, no token)
+  seeder -> poster   CINF ID<seeder CID>         (no token; may cross the next)
   poster -> seeder   CINF ID<poster CID> TO<token>
   seeder -> poster   CGET file TTH/<tth> 0 -1
   poster -> seeder   CSND file TTH/<tth> 0 <n>
@@ -404,22 +407,30 @@ never at anything named in the CTM -- and this time it is the one that dialled:
 
   seeder -> client   CSUP ADBASE ADTIGR          (the dialler speaks first)
   client -> seeder   CSUP ADBASE ADTIGR
-  client -> seeder   CINF ID<client CID>         (connected-to side, no token)
   seeder -> client   CINF ID<seeder CID> TO<token>
+  client -> seeder   CINF ID<client CID>         (no token)
   client -> seeder   CGET file TTH/<tth> 0 -1
   seeder -> client   CSND file TTH/<tth> 0 <size>
   seeder -> client   <size bytes of file>
 
-The protocol dialled is the one the client's own INF justifies, which need not
-be the one its CTM named: a client advertising ADCS or ADC0 expects TLS on every
-connection with it. seed_tls_certificate does not enter into this direction --
-the seeder is the TLS client here and builds that context on the spot -- so a
-seeder with no certificate of its own still dials an ADCS client over TLS. Only
-the two directions where the *client* connects to the seeder (5.2 and 5.4) need
-a certificate.
+The protocol dialled is the one the CTM names, since the client listens for
+plain connections and for TLS on different ports. seed_tls_certificate does not
+enter into this direction -- the seeder is the TLS client here and builds that
+context on the spot -- so a seeder with no certificate of its own still dials an
+ADCS client over TLS. Only the two directions where the *client* connects to the
+seeder (5.2 and 5.4) need a certificate.
 
-Note that the CINF ordering is the mirror image of 5.2 while the rule is the
-same one. The peer is identified by the CID in its CINF, and that CID must
+A CTM naming a protocol the seeder does not know is answered with a status 141,
+and one whose connection could not be made with a 142. Both name the protocol
+and the token of the request:
+
+  seeder -> hub -> client
+      DSTA <seederSID> <clientSID> 141 Protocol\sunsupported TO<token> PR<protocol>
+
+At most two of these go out in 5 seconds, so that bad requests sent in bulk do
+not get the seeder disconnected for flooding the hub.
+
+The peer is identified by the CID in its CINF, and that CID must
 match the user who sent the CTM. On a TLS connection the certificate is not
 verified -- DC clients present self-signed certificates -- so the CID is the
 identity, and the TLS is there for confidentiality, not authentication.
@@ -438,16 +449,16 @@ echoing the client's token back:
   seeder -> hub -> client
       DCTM <seederSID> <clientSID> ADCS/0.10 1512 <token>
 
-The protocol in that answer is the one the client asked for, downgraded to
-ADC/1.0 only when the seeder has no certificate to answer a handshake with --
-the client is the one dialling in, so here the certificate is unavoidable. A
-client that asks for ADCS and is told ADC/1.0 will usually give up, which is
-what makes seed_tls_certificate (section 3.3) worth setting.
+The protocol in that answer is always the one the client asked for. A seeder with
+no certificate cannot accept TLS, so it answers a request for ADCS with a status
+141 instead (see 5.3). DC++ then asks again for a plain connection; a client that
+insists on ADCS gives up, which is what makes seed_tls_certificate (section 3.3)
+worth setting.
 
 This is exactly what a passive client does when it meets an active peer, so
 nothing unusual reaches the client. It dials in, and the handshake is the one
-from 5.2 -- the seeder was connected to, so the seeder's CINF goes first
-without a token, and the client's CINF carries TO<token>:
+from 5.2 -- the seeder was connected to, so its CINF has no token, and the
+client's carries TO<token>:
 
   client -> seeder   CSUP ADBASE ADTIGR
   seeder -> client   CSUP ADBASE ADTIGR

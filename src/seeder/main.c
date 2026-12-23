@@ -401,6 +401,43 @@ static void seeder_on_download(void* ptr, const char* tth, enum seed_error err,
 }
 
 /**
+ * Whether we can do the protocol a peer named in its CTM or RCM. It is that one
+ * or none: the peer listens for plain connections and for TLS on different ports,
+ * and answers no other than it asked for. Told no, a client may ask again with
+ * another -- DC++ then goes from ADCS to plain ADC.
+ *
+ * @p accepting is set when the peer is to connect to us, which takes a
+ * certificate for TLS. Dialling out does not.
+ */
+static int seeder_may_speak(struct seeder_context* ctx, const struct seed_user* from, const char* protocol,
+	const char* token, int accepting)
+{
+	const char* why;
+	int use_tls = 0;
+
+	if (!seed_cc_protocol_ok(protocol, &use_tls))
+		why = "Protocol unsupported";
+	else if (use_tls && accepting && !ctx->tls_ctx)
+		why = "No certificate to accept TLS with";
+	else
+		return 1;
+
+	LOG_INFO("seed: refusing %s a connection with \"%s\": %s", from->nick, protocol ? protocol : "", why);
+	seed_hub_send_refusal(ctx->hub, from->sid, ADC_STATUS_TRANSFER_PROTOCOL, why, protocol, token);
+	return 0;
+}
+
+/** A dial for a peer's CTM failed. The peer may have left the hub meanwhile. */
+static void seeder_on_dial_failed(void* ptr, const char* cid, const char* protocol, const char* token)
+{
+	struct seeder_context* ctx = (struct seeder_context*) ptr;
+	const struct seed_user* user = seed_hub_user_by_cid(ctx->hub, cid);
+
+	if (user)
+		seed_hub_send_refusal(ctx->hub, user->sid, ADC_STATUS_CONNECT_FAILED, "Unable to connect", protocol, token);
+}
+
+/**
  * The peer wants us to connect to it: an active downloader's CTM.
  *
  * The address dialled is the one the *hub* reported for that user, never one
@@ -412,9 +449,11 @@ static void seeder_on_connect_req(void* ptr, const struct seed_user* from, const
 	struct seeder_context* ctx = (struct seeder_context*) ptr;
 	struct ip_addr_encap addr;
 	struct seed_cc_peer peer;
-	const char* speak;
 
 	if (!from || !token || !*token)
+		return;
+
+	if (!seeder_may_speak(ctx, from, protocol, token, 0))
 		return;
 
 	/* ip_convert_to_binary() answers -1, never 0: tested for zero this guard
@@ -450,22 +489,10 @@ static void seeder_on_connect_req(void* ptr, const struct seed_user* from, const
 	 */
 	peer.addr_is_client_supplied = 0;
 
-	/*
-	 * Dialled with the protocol the peer's own INF justifies, which is not
-	 * necessarily the one its CTM named: a client that advertises ADCS or ADC0
-	 * expects TLS on every connection with it, and would refuse the plaintext
-	 * one its own request literally asked for.
-	 *
-	 * The dial variant, not the one used for a CTM: this end is the TLS client,
-	 * so the seeder's own certificate -- which it may well not have -- has no
-	 * say in it.
-	 */
-	speak = seed_cc_protocol_for_dial(&ctx->cc_policy, from->support, protocol);
+	LOG_INFO("seed: %s asked us to connect to %s port %u with %s",
+		from->nick, from->address, (unsigned) port, protocol);
 
-	LOG_INFO("seed: %s asked us to connect to %s port %u speaking \"%s\"; dialling with %s",
-		from->nick, from->address, (unsigned) port, protocol ? protocol : "", speak);
-
-	if (!seed_cc_connect_to_peer(&ctx->cc_policy, &peer, speak, port, token))
+	if (!seed_cc_connect_to_peer(&ctx->cc_policy, &peer, protocol, port, token))
 		LOG_WARN("seed: could not dial %s for a transfer", from->nick);
 }
 
@@ -480,30 +507,12 @@ static void seeder_on_revconnect_req(void* ptr, const struct seed_user* from, co
 	const char* token)
 {
 	struct seeder_context* ctx = (struct seeder_context*) ptr;
-	const char* answer;
-	int peer_wants_tls = 0;
 
 	if (!from || !token || !*token)
 		return;
 
-	if (!seed_cc_protocol_ok(protocol, &peer_wants_tls))
-	{
-		LOG_DEBUG("seeder: %s asked for the unsupported protocol \"%s\"", from->nick,
-			protocol ? protocol : "");
+	if (!seeder_may_speak(ctx, from, protocol, token, 1))
 		return;
-	}
-
-	/*
-	 * What the peer can do decides this, not what it asked for. A client
-	 * advertising ADCS or ADC0 expects every connection with it to be encrypted,
-	 * so answering a request for plain ADC in plain would hand it a connection
-	 * it will not use. The request only picks the ADCS revision.
-	 */
-	answer = seed_cc_protocol_for_peer(&ctx->cc_policy, from->support, protocol);
-
-	if (peer_wants_tls && !ctx->tls_ctx)
-		LOG_WARN("seeder: %s asked for %s, but no certificate is configured; offering plain ADC.",
-			from->nick, protocol);
 
 	if (!seed_grant_issue(ctx->grants, token, from->cid, NULL, time(NULL)))
 	{
@@ -511,16 +520,11 @@ static void seeder_on_revconnect_req(void* ptr, const struct seed_user* from, co
 		return;
 	}
 
-	if (seed_hub_send_ctm(ctx->hub, from->sid, answer,
+	if (seed_hub_send_ctm(ctx->hub, from->sid, protocol,
 		(uint16_t) ctx->config.seed_client_port, token))
 	{
-		/* Both halves are logged: which protocol the peer asked for, and which
-		   one it is getting. A download that arrives in the clear is otherwise
-		   impossible to attribute -- the peer may have asked for plain, or we
-		   may have downgraded it. */
-		LOG_INFO("seed: %s asked for \"%s\", answering with a connect request to port %u speaking %s",
-			from->nick, protocol ? protocol : "",
-			(unsigned) ctx->config.seed_client_port, answer);
+		LOG_INFO("seed: %s asked for a connection with %s, answering with a connect request to port %u",
+			from->nick, protocol, (unsigned) ctx->config.seed_client_port);
 	}
 }
 
@@ -974,6 +978,8 @@ static int seeder_start(struct seeder_context* ctx)
 	ctx->cc_policy.ssl_ctx          = ctx->tls_ctx;
 	ctx->cc_policy.on_download      = seeder_on_download;
 	ctx->cc_policy.on_download_ptr  = ctx;
+	ctx->cc_policy.on_dial_failed   = seeder_on_dial_failed;
+	ctx->cc_policy.on_dial_failed_ptr = ctx;
 
 	ctx->commands = seed_commands_create(ctx->cache, seeder_command_reply, ctx);
 	if (!ctx->commands)

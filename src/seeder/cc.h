@@ -306,6 +306,13 @@ struct seed_cc_policy
 	void (*on_body_done)(void* ptr, const char* token, int ok);
 
 	void* on_body_ptr;
+
+	/**
+	 * A connection a peer asked for (seed_cc_connect_to_peer) could not be made.
+	 * @p protocol and @p token are those of its request. May be NULL.
+	 */
+	void (*on_dial_failed)(void* ptr, const char* cid, const char* protocol, const char* token);
+	void* on_dial_failed_ptr;
 };
 
 /**
@@ -429,44 +436,17 @@ struct seed_cc_peer
 extern int seed_cc_protocol_ok(const char* protocol, int* use_tls);
 
 /**
- * Pick the protocol for a connection the *peer* will make to the seeder: the
- * one named in a CTM the seeder sends, or in its answer to an RCM.
+ * Pick the protocol to name in a CTM the seeder sends of its own accord, from
+ * what the peer says it can do: TLS if the seeder has a certificate and the peer
+ * claims ADCS or ADC0, in the revision that goes with the token.
  *
- * The decision is driven by capability, not by the request. A client that
- * advertises ADCS or ADC0 has said it does encrypted transfers, and real ones
- * -- QuickDC among them -- then expect every connection with that peer to be
- * TLS whatever protocol string appears in the CTM or RCM. Answering such a peer
- * in plain because it happened to name ADC/1.0 produces a connection neither
- * side wants.
+ * Not for a CTM or RCM received from a peer, which names the protocol itself.
+ * That one is used as it is or refused: a client has one port for plain
+ * connections and another for TLS, so any other choice reaches the wrong one.
  *
- * So: TLS whenever the seeder has a certificate and the peer claims either
- * token. An explicit request only chooses the revision -- ADCS/0.10 and
- * ADCS/1.0 are the same thing on the wire -- and is honoured as sent, since a
- * peer that names a revision has told us which one it speaks. Absent a request,
- * the current token gets the current revision and the older token gets the
- * older one: naming a revision the peer has never heard of loses the transfer
- * as surely as naming TLS with no certificate behind it.
- *
- * @param support   the peer's SU value; NULL or "" means it advertised none.
- * @param requested the protocol from its CTM or RCM, or NULL when the seeder is
- *                  the one initiating and nothing has been requested.
+ * @param support the peer's SU value; NULL or "" means it advertised none.
  */
-extern const char* seed_cc_protocol_for_peer(const struct seed_cc_policy* policy,
-                                             const char* support, const char* requested);
-
-/**
- * The same choice for the other direction: a connection the *seeder* dials,
- * answering a peer's CTM.
- *
- * Identical in every respect but one -- it does not require the seeder to have
- * a certificate. Dialling out puts the seeder at the client end of the
- * handshake, and seed_cc_connect_to_peer() builds that context from the
- * policy's TLS parameters on the spot. Deciding this direction with
- * seed_cc_protocol_for_peer() is what made a certificate-less seeder dial an
- * ADCS-only client in plain ADC/1.0 and have every transfer refused.
- */
-extern const char* seed_cc_protocol_for_dial(const struct seed_cc_policy* policy,
-                                             const char* support, const char* requested);
+extern const char* seed_cc_protocol_for_peer(const struct seed_cc_policy* policy, const char* support);
 
 /**
  * @return 1 if @p support (an SU feature list) contains @p feature, which must

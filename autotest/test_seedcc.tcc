@@ -884,91 +884,36 @@ static struct seed_cc_policy scc_tls_policy(void)
 
 EXO_TEST(seedcc_protocol_for_peer_prefers_the_current_revision, {
 	struct seed_cc_policy policy = scc_tls_policy();
-	return strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADCS", NULL), "ADCS/1.0") == 0;
+	return strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADCS"), "ADCS/1.0") == 0;
 });
 
 /* A peer that only knows the pre-1.0 spelling is answered in its own terms: a
    revision it has never heard of is one it will not connect with. */
 EXO_TEST(seedcc_protocol_for_peer_falls_back_to_the_old_revision, {
 	struct seed_cc_policy policy = scc_tls_policy();
-	return strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADC0", NULL), "ADCS/0.10") == 0;
+	return strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADC0"), "ADCS/0.10") == 0;
 });
 
 EXO_TEST(seedcc_protocol_for_peer_prefers_adcs_when_both_offered, {
 	struct seed_cc_policy policy = scc_tls_policy();
-	return strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADCS,ADC0", NULL), "ADCS/1.0") == 0;
+	return strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADCS,ADC0"), "ADCS/1.0") == 0;
 });
 
 /* Neither token means the peer has not said it can do an encrypted transfer,
    and guessing costs the transfer when the guess is wrong. */
 EXO_TEST(seedcc_protocol_for_peer_plain_without_a_claim, {
 	struct seed_cc_policy policy = scc_tls_policy();
-	if (strcmp(seed_cc_protocol_for_peer(&policy, "TCP4", NULL), "ADC/1.0") != 0) return 0;
-	if (strcmp(seed_cc_protocol_for_peer(&policy, "", NULL), "ADC/1.0") != 0) return 0;
-	return strcmp(seed_cc_protocol_for_peer(&policy, NULL, NULL), "ADC/1.0") == 0;
-});
-
-/*
- * A peer that claims ADCS or ADC0 gets TLS even when its own CTM or RCM asked
- * for plain ADC. Clients advertising either token expect every connection with
- * them to be encrypted -- QuickDC refuses the plaintext one it literally asked
- * for -- so the claim outranks the request.
- */
-EXO_TEST(seedcc_protocol_for_peer_upgrades_a_plain_request, {
-	struct seed_cc_policy policy = scc_tls_policy();
-	if (strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADCS", "ADC/1.0"), "ADCS/1.0") != 0) return 0;
-	return strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADC0", "ADC/1.0"), "ADCS/0.10") == 0;
-});
-
-/* The request still chooses the revision: a peer naming one has said which it
-   speaks, and both are the same thing on the wire. */
-EXO_TEST(seedcc_protocol_for_peer_keeps_the_requested_revision, {
-	struct seed_cc_policy policy = scc_tls_policy();
-	/* Claims the current token, asked for the old revision -- it gets the old. */
-	if (strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADCS", "ADCS/0.10"), "ADCS/0.10") != 0) return 0;
-	/* ...and the reverse. */
-	if (strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADC0", "ADCS/1.0"), "ADCS/1.0") != 0) return 0;
-	/* A request for TLS is honoured even from a peer that advertised no token,
-	   since asking for it is itself a statement that it speaks it. */
-	return strcmp(seed_cc_protocol_for_peer(&policy, "TCP4", "ADCS/1.0"), "ADCS/1.0") == 0;
+	if (strcmp(seed_cc_protocol_for_peer(&policy, "TCP4"), "ADC/1.0") != 0) return 0;
+	if (strcmp(seed_cc_protocol_for_peer(&policy, ""), "ADC/1.0") != 0) return 0;
+	return strcmp(seed_cc_protocol_for_peer(&policy, NULL), "ADC/1.0") == 0;
 });
 
 /* No certificate here means no handshake to answer, whatever the peer claims. */
 EXO_TEST(seedcc_protocol_for_peer_plain_without_a_certificate, {
 	struct seed_cc_policy policy;
 	memset(&policy, 0, sizeof(policy));
-	if (strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADCS", NULL), "ADC/1.0") != 0) return 0;
-	/* Not even an explicit request for TLS can conjure a certificate. */
-	if (strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADCS", "ADCS/1.0"), "ADC/1.0") != 0) return 0;
-	return strcmp(seed_cc_protocol_for_peer(NULL, "TCP4,ADCS", NULL), "ADC/1.0") == 0;
-});
-
-/*
- * Dialling out is the other direction, and there the seeder is the TLS client:
- * the context is built on the spot from the policy's TLS parameters, so a
- * certificate it does not have cannot be the reason to dial in the clear. A
- * seeder with no certificate on an ADCS hub used to answer every CTM by
- * connecting in plain ADC/1.0, which an ADCS client drops.
- */
-EXO_TEST(seedcc_protocol_for_dial_needs_no_certificate, {
-	struct seed_cc_policy policy;
-	memset(&policy, 0, sizeof(policy));
-	if (strcmp(seed_cc_protocol_for_dial(&policy, "TCP4,ADCS", "ADCS/1.0"), "ADCS/1.0") != 0) return 0;
-	if (strcmp(seed_cc_protocol_for_dial(&policy, "TCP4,ADC0", "ADCS/0.10"), "ADCS/0.10") != 0) return 0;
-	/* And the claim still outranks a request for plain. */
-	return strcmp(seed_cc_protocol_for_dial(&policy, "TCP4,ADCS", "ADC/1.0"), "ADCS/1.0") == 0;
-});
-
-/* Everything else about the choice is the same in both directions. */
-EXO_TEST(seedcc_protocol_for_dial_matches_the_ctm_choice, {
-	struct seed_cc_policy policy = scc_tls_policy();
-	if (strcmp(seed_cc_protocol_for_dial(&policy, "TCP4,ADCS", NULL), "ADCS/1.0") != 0) return 0;
-	if (strcmp(seed_cc_protocol_for_dial(&policy, "TCP4,ADC0", NULL), "ADCS/0.10") != 0) return 0;
-	if (strcmp(seed_cc_protocol_for_dial(&policy, "TCP4", NULL), "ADC/1.0") != 0) return 0;
-	if (strcmp(seed_cc_protocol_for_dial(&policy, "", "ADC/1.0"), "ADC/1.0") != 0) return 0;
-	/* No policy at all is the one case that cannot dial: there are no TLS
-	   parameters to build a client context from. */
-	return strcmp(seed_cc_protocol_for_dial(NULL, "TCP4,ADCS", "ADCS/1.0"), "ADC/1.0") == 0;
+	if (strcmp(seed_cc_protocol_for_peer(&policy, "TCP4,ADCS"), "ADC/1.0") != 0) return 0;
+	return strcmp(seed_cc_protocol_for_peer(NULL, "TCP4,ADCS"), "ADC/1.0") == 0;
 });
 
 EXO_TEST(seedcc_port_rejects_privileged, {
@@ -2310,25 +2255,6 @@ static int scc_start_listener(void)
 	return scc_listen_port >= 1024;
 }
 
-/*
- * Pump a few times and report whether the seeder stayed silent. Needed because
- * "we later received a CINF" would also hold if it had sent it too early; only
- * observing the silence in between actually pins the ordering.
- */
-static int scc_stayed_quiet(void)
-{
-	int i;
-	for (i = 0; i < 3; i++)
-	{
-		net_backend_process();
-		if (scc_buf_len)
-			return 0;
-		if (recv(scc_fd, scc_buf, sizeof(scc_buf), MSG_DONTWAIT) > 0)
-			return 0;
-	}
-	return 1;
-}
-
 /* Pump until the seeder's outbound connection lands on our listener. */
 static int scc_accept_dial(void)
 {
@@ -2409,7 +2335,8 @@ EXO_TEST(seedcc_active_setup, {
 
 /*
  * The whole active exchange. The assertions on ordering are the point: the
- * seeder must speak first, and must not send its CINF until it has seen ours.
+ * seeder must speak first, and must send its CINF without waiting for ours. DC++
+ * answers it only once it has seen the token, so waiting left both ends waiting.
  */
 EXO_TEST(seedcc_active_speaks_first_and_serves, {
 	char line[512];
@@ -2427,22 +2354,13 @@ EXO_TEST(seedcc_active_speaks_first_and_serves, {
 
 	if (!scc_send("CSUP ADBASE ADTIGR\n")) return 0;
 
-	/*
-	 * We are the side that was connected to, so our INF goes first, and the
-	 * seeder must stay silent until it arrives. Asserting that silence is the
-	 * point: simply reading a CINF later would pass just as well if it had sent
-	 * one early, which is the mirror of the bug that broke the accepted
-	 * direction.
-	 */
-	if (!scc_stayed_quiet()) return 0;
-
-	snprintf(line, sizeof(line), "CINF ID%s\n", SCC_CID);
-	if (!scc_send(line)) return 0;
-
-	/* Now the seeder answers, and its INF carries the token from our CTM. */
+	/* Its INF carries the token from our CTM. */
 	if (!scc_read_line(line, sizeof(line))) return 0;
 	if (strncmp(line, "CINF ID", 7) != 0) return 0;
 	if (!strstr(line, "TO" SCC_TOKEN)) return 0;
+
+	snprintf(line, sizeof(line), "CINF ID%s\n", SCC_CID);
+	if (!scc_send(line)) return 0;
 
 	snprintf(line, sizeof(line), "CGET file TTH/%s 0 -1\n", scc_tth);
 	if (!scc_send(line)) return 0;
@@ -2473,6 +2391,8 @@ EXO_TEST(seedcc_active_refuses_unexpected_cid, {
 	if (!scc_read_line(line, sizeof(line))) return 0;
 	if (strncmp(line, "CSUP ", 5) != 0) return 0;
 	if (!scc_send("CSUP ADBASE ADTIGR\n")) return 0;
+	if (!scc_read_line(line, sizeof(line))) return 0;
+	if (strncmp(line, "CINF ID", 7) != 0) return 0;
 
 	memset(other, 'C', SEED_CID_LEN);
 	other[SEED_CID_LEN] = '\0';
@@ -2579,6 +2499,41 @@ out:
 	scc_policy.tls_ciphersuite = NULL;
 	scc_policy.tls_ciphersuites = NULL;
 	return ok;
+});
+
+/* The peer that asked for a connection is told when it cannot be made. */
+static char scc_failed[128];
+
+static void scc_on_dial_failed(void* ptr, const char* cid, const char* protocol, const char* token)
+{
+	(void) ptr;
+	snprintf(scc_failed, sizeof(scc_failed), "%s %s %s", cid, protocol, token);
+}
+
+EXO_TEST(seedcc_active_reports_a_failed_dial, {
+	struct sockaddr_in sa;
+	socklen_t len = sizeof(sa);
+	time_t deadline = time(NULL) + SCC_DEADLINE;
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	int ok;
+	scc_reset();
+
+	/* Bound but not listening: nobody answers there, and nobody else gets it. */
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	ok = fd >= 0 && bind(fd, (struct sockaddr*) &sa, sizeof(sa)) == 0
+		&& getsockname(fd, (struct sockaddr*) &sa, &len) == 0;
+
+	scc_failed[0] = '\0';
+	scc_policy.on_dial_failed = scc_on_dial_failed;
+	ok = ok && seed_cc_connect_to_peer(&scc_policy, &scc_peer, "ADC/1.0", ntohs(sa.sin_port), SCC_TOKEN);
+	while (ok && !scc_failed[0] && time(NULL) < deadline)
+		net_backend_process();
+	scc_policy.on_dial_failed = NULL;
+	if (fd >= 0)
+		close(fd);
+	return ok && !strcmp(scc_failed, SCC_CID " ADC/1.0 " SCC_TOKEN) && seed_cc_active_uploads() == 0;
 });
 
 /* A dial is refused outright when even the hub's address for the peer is

@@ -355,6 +355,13 @@ Fixes:
 - mod_chat_is_privileged was built but never installed (#123).
 - Chat text, a status text or a SID in a quit that starts with the name of a
   flag ("RT", "TO", "DI") is no longer read, or removed, as that flag (#144).
+- uhub-seeder sends its CINF first when it connects to a client. It waited for
+  the client's, as DC++ does, so an active DC++ user could download nothing
+  (#145).
+- uhub-seeder uses the protocol a connect request names, instead of choosing
+  one itself, and answers with a DSTA when it cannot: 141 for a protocol it
+  does not support (ADCS without a certificate, for one) and 142 when it could
+  not connect (#146).
 - Leaks on the plugin load-failure paths, and of the user lookup trees at
   shutdown.
 

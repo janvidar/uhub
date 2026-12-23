@@ -351,6 +351,24 @@ extern int seed_hub_send_result(struct seed_hub* hub, sid_t to, const char* tth,
 /** Tell a peer to connect to us on @p port. @return 1 if queued. */
 extern int seed_hub_send_ctm(struct seed_hub* hub, sid_t to, const char* protocol, uint16_t port, const char* token);
 
+/**
+ * Tell a peer that its CTM or RCM will not lead to a connection. @p protocol and
+ * @p token are those of the request, as received.
+ *
+ * Only SEED_REFUSALS_MAX go out in SEED_REFUSALS_INTERVAL seconds, whoever they
+ * are for: the hub counts them against us, and bad requests sent in bulk must not
+ * get the seeder thrown out for flooding.
+ *
+ * @return 1 if queued.
+ */
+#define SEED_REFUSALS_MAX 2
+#define SEED_REFUSALS_INTERVAL 5
+extern int seed_hub_send_refusal(struct seed_hub* hub, sid_t to, int code, const char* text,
+	const char* protocol, const char* token);
+
+/** The limit above: @return 1, and count it, if one more may be sent at @p now. */
+extern int seed_refusal_allowed(time_t* since, int* count, time_t now);
+
 /** Ask a peer to send us a CTM. @return 1 if queued. */
 extern int seed_hub_send_rcm(struct seed_hub* hub, sid_t to, const char* protocol, const char* token);
 

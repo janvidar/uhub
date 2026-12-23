@@ -709,7 +709,7 @@ static int bbs_ask_peer(struct seed_bbs* bbs, struct bbs_want* want, const struc
 		return 0;
 	}
 
-	protocol = seed_cc_protocol_for_peer(bbs->cc, peer->support, NULL);
+	protocol = seed_cc_protocol_for_peer(bbs->cc, peer->support);
 
 	if (!seed_hub_send_ctm(bbs->hub, peer->sid, protocol, port, token))
 		return 0;

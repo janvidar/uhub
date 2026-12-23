@@ -342,7 +342,7 @@ static int si_request_from_user(struct seed_ingest_trigger* trigger,
 	 * handshake nothing answers; naming a revision the peer has never heard of
 	 * loses the transfer just as completely, only more confusingly.
 	 */
-	protocol = seed_cc_protocol_for_peer(trigger->cc, from->support, NULL);
+	protocol = seed_cc_protocol_for_peer(trigger->cc, from->support);
 
 	if (!seed_hub_send_ctm(trigger->hub, from->sid, protocol, port, token))
 	{

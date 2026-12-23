@@ -744,7 +744,7 @@ check_seeder_adcs_speaks_adc()
 		tail_logs
 		return 1
 	fi
-	# The side that was connected to sends its CINF first, without waiting.
+	# The seeder sends its CINF without waiting for the dialler's.
 	if ! grep -q 'CINF' "$out" 2>/dev/null; then
 		fail "$name" "CSUP came back but the seeder's CINF did not follow it"
 		sed 's/^/        /' "$out" | head -n 5
@@ -1059,7 +1059,7 @@ print_manual_steps()
 	    TTH, a refused type prints the type that was detected.
 	    The client-to-client lines are logged as they go over the wire; check
 	    the order against doc/seedcache.txt section 5.2 (the dialler sends CSUP
-	    first, the side that was connected to sends its CINF first).
+	    first, and neither side waits for the other's CINF).
 
 	 5. From a *second* client -- and ideally a passive one, since serving
 	    passive clients is the reason the seeder exists -- search for that TTH

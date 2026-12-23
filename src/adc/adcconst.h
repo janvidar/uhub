@@ -340,6 +340,8 @@ typedef uint32_t fourcc_t;
 #define ADC_STATUS_BANNED_TEMPORARILY                                          \
   32                                   /* 32: temporarily banned (TL seconds) */
 #define ADC_STATUS_PROTOCOL_GENERIC 40 /* 40: generic protocol error */
+#define ADC_STATUS_TRANSFER_PROTOCOL 41 /* 41: transfer protocol unsupported */
+#define ADC_STATUS_CONNECT_FAILED 42    /* 42: direct connection failed */
 #define ADC_STATUS_INF_FIELD_BAD                                               \
   43 /* 43: required INF field missing or bad (FC field) */
 #define ADC_STATUS_NO_COMMON_HASH 47 /* 47: no common hash algorithm */

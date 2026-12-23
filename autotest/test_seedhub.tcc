@@ -1245,3 +1245,16 @@ EXO_TEST(seedhub_generated_pid_random, {
 	ADC_client_destroy(b);
 	return ok;
 });
+
+/* Refusing requests in bulk must not look like flooding to the hub (#146). */
+EXO_TEST(seedhub_refusals_are_limited, {
+	time_t since = 0;
+	int count = 0;
+	int i;
+	for (i = 0; i < SEED_REFUSALS_MAX; i++)
+		if (!seed_refusal_allowed(&since, &count, 1000)) return 0;
+	if (seed_refusal_allowed(&since, &count, 1000)) return 0;
+	if (seed_refusal_allowed(&since, &count, 1000 + SEED_REFUSALS_INTERVAL - 1)) return 0;
+	if (!seed_refusal_allowed(&since, &count, 1000 + SEED_REFUSALS_INTERVAL)) return 0;
+	return seed_refusal_allowed(&since, &count, 10); /* the clock was set back */
+});

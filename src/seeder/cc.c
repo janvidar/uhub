@@ -181,6 +181,7 @@ struct seed_cc_connection
 	struct ssl_context_handle* ssl_ctx;     /* client context we own, TLS dials only */
 	char token[SEED_TOKEN_MAX + 1];         /* echoed in our CINF when dialling out */
 	char peer_cid[SEED_CID_LEN + 1];        /* CID the peer must present when dialling out */
+	char protocol[16];                      /* as the peer named it, when dialling out */
 
 	char   line[SEED_CC_LINE_MAX + 1];
 	size_t line_len;
@@ -710,38 +711,16 @@ int seed_cc_support_has(const char* support, const char* feature)
 	return 0;
 }
 
-/*
- * The shared half of the two protocol choices below. @p can_tls says whether a
- * TLS connection could actually be established in the direction being decided;
- * everything after that is the same question either way -- what the peer can
- * do, and which revision of it the peer knows.
- */
-static const char* cc_protocol_choose(int can_tls, const char* support, const char* requested)
+const char* seed_cc_protocol_for_peer(const struct seed_cc_policy* policy, const char* support)
 {
-	if (!can_tls)
+	/* No certificate here means no handshake to answer, whatever the peer can
+	   do; naming TLS would hang it waiting for one that never comes. */
+	if (!policy || !policy->ssl_ctx)
 		return ADC_CC_PROTOCOL_PLAIN;
 
-	/*
-	 * A peer that named a TLS revision has told us which one it speaks, so that
-	 * choice is kept exactly. This is the only thing the request decides --
-	 * whether the connection is encrypted at all is settled below, from what the
-	 * peer says it can do rather than from what it happened to ask for.
-	 */
-	if (requested)
-	{
-		if (strcmp(requested, ADC_CC_PROTOCOL_TLS_1) == 0)
-			return ADC_CC_PROTOCOL_TLS_1;
-		if (strcmp(requested, ADC_CC_PROTOCOL_TLS) == 0)
-			return ADC_CC_PROTOCOL_TLS;
-	}
-
-	/*
-	 * ADCS and ADC0 are the same claim in two spellings, the second predating
-	 * ADCS 1.0 -- which is exactly what the "0.10" in the older protocol string
-	 * refers to. Either one means this peer does encrypted transfers, and
-	 * clients that advertise it expect every connection with them to be
-	 * encrypted, so a request for plain ADC does not override it.
-	 */
+	/* ADCS and ADC0 are the same claim in two spellings, the second predating
+	   ADCS 1.0 -- which is exactly what the "0.10" in the older protocol string
+	   refers to. */
 	if (seed_cc_support_has(support, "ADCS"))
 		return ADC_CC_PROTOCOL_TLS_1;
 
@@ -751,24 +730,6 @@ static const char* cc_protocol_choose(int can_tls, const char* support, const ch
 	/* Neither token: the peer has not said it can do an encrypted transfer, so
 	   asking it for one is a guess that costs the transfer when it is wrong. */
 	return ADC_CC_PROTOCOL_PLAIN;
-}
-
-const char* seed_cc_protocol_for_peer(const struct seed_cc_policy* policy,
-	const char* support, const char* requested)
-{
-	/* No certificate here means no handshake to answer, whatever the peer can
-	   do; naming TLS would hang it waiting for one that never comes. */
-	return cc_protocol_choose(policy && policy->ssl_ctx, support, requested);
-}
-
-const char* seed_cc_protocol_for_dial(const struct seed_cc_policy* policy,
-	const char* support, const char* requested)
-{
-	/* Dialling out is the client end of the handshake, and a client needs no
-	   certificate: seed_cc_connect_to_peer() builds a throwaway context from
-	   the policy's TLS parameters. So the seeder's own certificate -- the thing
-	   the *inbound* direction cannot do without -- says nothing here. */
-	return cc_protocol_choose(policy != NULL, support, requested);
 }
 
 int seed_cc_quota_allow(const struct seed_cc_policy* policy, const char* cid, uint64_t size, time_t now)
@@ -1652,10 +1613,12 @@ static int cc_handle_sup(struct seed_cc_connection* b, const struct seed_cc_requ
 	if (b->initiator)
 	{
 		/*
-		 * We dialled, so the peer is the side that was connected to and sends
-		 * its INF first. Ours follows in cc_handle_inf(), carrying the token
-		 * the peer gave us in its CTM.
+		 * We dialled, so our INF goes first, with the token the peer gave us in
+		 * its CTM. DC++ sends its own only once it has seen that token, so
+		 * waiting for it here would leave both ends waiting (#145).
 		 */
+		if (!cc_send_inf(b, 1))
+			return 0;
 		b->state = CC_STATE_INF;
 		return 1;
 	}
@@ -1664,9 +1627,9 @@ static int cc_handle_sup(struct seed_cc_connection* b, const struct seed_cc_requ
 		return 0;
 
 	/*
-	 * The side that was connected to sends its INF first, and the connecting
-	 * side answers with one carrying the token. Waiting for theirs before
-	 * sending ours deadlocks: both ends sit in INF until the idle timeout.
+	 * ADC has the dialler send its INF first, but ours does not wait for it:
+	 * an older QuickDC waits for ours instead, and both ends would sit there
+	 * until the idle timeout. DC++, AirDC++, EiskaltDC++ and ncdc take it early.
 	 *
 	 * This goes out before the token has been seen, so it is sent to a peer we
 	 * have not authorised yet. That is fine -- it discloses only our own CID,
@@ -1704,11 +1667,6 @@ static int cc_handle_inf(struct seed_cc_connection* b, const struct seed_cc_requ
 		}
 
 		memcpy(b->cid, req->cid, SEED_CID_LEN + 1);
-
-		/* Their INF arrived, so ours goes out now, carrying the token. */
-		if (!cc_send_inf(b, 1))
-			return 0;
-
 		b->state = CC_STATE_READY;
 		return 1;
 	}
@@ -2311,6 +2269,13 @@ int seed_cc_may_dial(const struct seed_cc_policy* policy, const struct seed_cc_p
 	return 1;
 }
 
+/* The peer asked for this connection and is waiting for it: let the owner say. */
+static void cc_dial_failed(const struct seed_cc_connection* b)
+{
+	if (b->policy->on_dial_failed)
+		b->policy->on_dial_failed(b->policy->on_dial_failed_ptr, b->peer_cid, b->protocol, b->token);
+}
+
 static void cc_connect_cb(struct net_connect_handle* handle, enum net_connect_status status,
 	struct net_connection* con, void* ptr)
 {
@@ -2326,6 +2291,7 @@ static void cc_connect_cb(struct net_connect_handle* handle, enum net_connect_st
 	{
 		LOG_INFO("seed_cc[dialled %s] connect failed (status %d)",
 			ip_convert_to_string(&b->addr), (int) status);
+		cc_dial_failed(b);
 		seed_cc_destroy(b, "the connection could not be made");
 		return;
 	}
@@ -2405,6 +2371,7 @@ int seed_cc_connect_to_peer(const struct seed_cc_policy* policy, const struct se
 	b->use_tls = use_tls;
 	memcpy(&b->addr, peer->addr, sizeof(struct ip_addr_encap));
 	uhub_strlcpy(b->token, token, sizeof(b->token));
+	uhub_strlcpy(b->protocol, protocol, sizeof(b->protocol));
 	memcpy(b->peer_cid, peer->cid, SEED_CID_LEN + 1);
 
 	cc_link(b);
@@ -2427,6 +2394,7 @@ int seed_cc_connect_to_peer(const struct seed_cc_policy* policy, const struct se
 	if (!b->connect_job)
 	{
 		seed_cc_connecting--;
+		cc_dial_failed(b);
 		seed_cc_destroy(b, "the dial could not be started");
 		return 0;
 	}

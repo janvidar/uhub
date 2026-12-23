@@ -358,7 +358,7 @@ static int want_ask_peer(struct fs_transfer* t, struct fs_want* want, const char
 		return 0;
 	}
 
-	protocol = seed_cc_protocol_for_peer(&t->policy, peer.support, NULL);
+	protocol = seed_cc_protocol_for_peer(&t->policy, peer.support);
 
 	if (!fs_session_send_ctm(t->session, peer.sid, protocol, t->port, token))
 	{
@@ -779,7 +779,7 @@ int fs_transfer_request_range(struct fs_transfer* t, const char* cid, const char
 	if (!seed_grant_issue_range(t->grants, token, cid, tth, start, len, time(NULL)))
 		return -EAGAIN;
 
-	protocol = seed_cc_protocol_for_peer(&t->policy, peer.support, NULL);
+	protocol = seed_cc_protocol_for_peer(&t->policy, peer.support);
 
 	if (!fs_session_send_ctm(t->session, peer.sid, protocol, t->port, token))
 	{
@@ -1319,7 +1319,7 @@ int fs_transfer_want_filelist(struct fs_transfer* t, const char* cid, struct fs_
 	if (!seed_grant_issue_filelist(t->grants, token, cid, FS_FILELIST_NAME, now))
 		return -EAGAIN;
 
-	protocol = seed_cc_protocol_for_peer(&t->policy, peer.support, NULL);
+	protocol = seed_cc_protocol_for_peer(&t->policy, peer.support);
 
 	if (!fs_session_send_ctm(t->session, peer.sid, protocol, t->port, token))
 	{
@@ -1422,7 +1422,6 @@ void fs_transfer_on_connect_req(struct fs_transfer* t, sid_t from, const char* p
 {
 	struct fs_peer peer;
 	struct seed_cc_peer target;
-	const char* speak;
 
 	if (!t || !fs_session_peer_by_sid(t->session, from, &peer))
 		return;
@@ -1434,12 +1433,7 @@ void fs_transfer_on_connect_req(struct fs_transfer* t, sid_t from, const char* p
 	if (!seed_cc_may_dial(&t->policy, &target))
 		return;
 
-	/* What the peer's INF justifies, not necessarily what its CTM named: a
-	   client advertising ADCS or ADC0 expects TLS on every connection with it.
-	   No certificate is needed to dial -- this end is the TLS client. */
-	speak = seed_cc_protocol_for_dial(&t->policy, peer.support, protocol);
-
-	seed_cc_connect_to_peer(&t->policy, &target, speak, port, token);
+	seed_cc_connect_to_peer(&t->policy, &target, protocol, port, token);
 }
 
 void fs_transfer_tick(struct fs_transfer* t)
