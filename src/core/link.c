@@ -853,10 +853,15 @@ int link_adopt(struct hub_info* hub, struct net_connection* con, int is_client, 
 	net_con_reinitialize(con, link_net_event, link, NET_EVENT_READ);
 	net_con_set_timeout(con, LINK_TIMEOUT);
 
-	/* An accepted peer's "LCHA <nonce>" is still buffered (probe used peek),
-	   so our first read will see it; send our own challenge now. */
 	if (link_begin_handshake(link) < 0)
+	{
 		link_disconnect(link);
+		return 1; /* ownership taken (even if we just closed it) */
+	}
+
+	/* No read event announces the start of an accepted peer's "LCHA <nonce>",
+	   which the probe has read already. Take it now. */
+	net_con_callback(con, NET_EVENT_READ);
 	return 1; /* ownership taken (even if we just closed it) */
 }
 
@@ -947,14 +952,22 @@ static void link_uds_on_accept(struct net_connection* con, int event, void* arg)
 	struct hub_info* hub = (struct hub_info*) arg;
 	struct ip_addr_encap dummy;
 	int server_fd = net_con_get_sd(con);
-	(void) event;
+
+	if (event == NET_EVENT_TIMEOUT)
+	{
+		net_con_accept_resume(con);
+		return;
+	}
 
 	memset(&dummy, 0, sizeof(dummy));
 	for (;;)
 	{
 		int fd = net_accept(server_fd, &dummy);
 		if (fd == -1)
-			break; /* drained (EWOULDBLOCK) or error */
+		{
+			net_con_accept_pause(con); /* no-op when merely drained */
+			break;
+		}
 		link_attach_fd(hub, fd, 0, "unix-socket");
 	}
 }

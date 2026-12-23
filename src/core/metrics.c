@@ -33,6 +33,7 @@
 #include "core/user.h"
 #include "core/usermanager.h"
 #include "core/ioqueue.h"
+#include "core/ipcount.h"
 #include "core/metrics.h"
 
 /* Hard cap on the request bytes we are willing to buffer before giving up. The
@@ -60,11 +61,14 @@ struct metrics_connection
 	char req[METRICS_REQ_MAX + 1];   /* request accumulator, always NUL-terminated */
 	struct cbuffer* response;        /* full HTTP response, built once */
 	size_t resp_sent;                /* bytes of response already written */
+	int counted;                     /* holds a per-IP connection slot (hub->ipcount) */
 };
 
 static void metrics_destroy(struct metrics_connection* m)
 {
 	LOG_TRACE("metrics_destroy(): %p", m);
+	if (m->counted)
+		ipcount_decrement(m->hub->ipcount, &m->addr);
 	if (m->connection)
 	{
 		net_con_close(m->connection);
@@ -510,12 +514,14 @@ static void metrics_net_event(struct net_connection* con, int events, void* arg)
 	}
 }
 
-void metrics_handle_connection(struct hub_info* hub, struct net_connection* con, struct ip_addr_encap* addr)
+void metrics_handle_connection(struct hub_info* hub, struct net_connection* con, struct ip_addr_encap* addr, int counted)
 {
 	struct metrics_connection* m = (struct metrics_connection*) hub_malloc_zero(sizeof(struct metrics_connection));
 	if (!m)
 	{
 		net_con_close(con); /* OOM -- just drop it */
+		if (counted)
+			ipcount_decrement(hub->ipcount, addr);
 		return;
 	}
 
@@ -523,6 +529,7 @@ void metrics_handle_connection(struct hub_info* hub, struct net_connection* con,
 
 	m->hub = hub;
 	m->connection = con;
+	m->counted = counted;
 	m->phase = METRICS_PHASE_READ;
 	memcpy(&m->addr, addr, sizeof(struct ip_addr_encap));
 

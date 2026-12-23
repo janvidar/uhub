@@ -27,6 +27,9 @@ struct ssl_handle; /* abstract type */
 
 #define NET_CLEANUP               0x8000
 
+/* The most net_con_prefetch() can hold: enough to recognise a protocol. */
+#define NET_CON_PREFETCH_MAX      16
+
 #define NET_CON_STRUCT_BASIC \
 	int                  sd;        /** socket descriptor */ \
 	uint32_t             flags;     /** Connection flags */ \
@@ -34,7 +37,9 @@ struct ssl_handle; /* abstract type */
 	net_connection_cb    callback;  /** Callback function */ \
 	struct timeout_evt*  timeout;   /** timeout event handler */ \
 	time_t               last_send; \
-	time_t               last_recv;
+	time_t               last_recv; \
+	size_t               prefetch_len; /** Bytes held in prefetch (see net_con_prefetch) */ \
+	char                 prefetch[NET_CON_PREFETCH_MAX];
 
 #define NET_CON_STRUCT_SSL \
 	struct ssl_handle* ssl;         /** SSL handle */

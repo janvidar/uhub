@@ -33,10 +33,13 @@ struct ip_addr_encap;
  * The caller (probe.c) must relinquish ownership of the connection after this
  * call (set its own pointer to NULL) -- the metrics handler now owns it.
  *
+ * If counted is set the connection holds a per-IP slot in hub->ipcount, which is
+ * given back once it is closed.
+ *
  * Only call this when config->metrics_enable is set and config->metrics_token is
  * a non-empty string.
  */
-extern void metrics_handle_connection(struct hub_info* hub, struct net_connection* con, struct ip_addr_encap* addr);
+extern void metrics_handle_connection(struct hub_info* hub, struct net_connection* con, struct ip_addr_encap* addr, int counted);
 
 /**
  * Outcome of classifying a complete metrics HTTP request. Each non-OK value

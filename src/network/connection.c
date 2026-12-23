@@ -79,7 +79,7 @@ ssize_t net_con_writev(struct net_connection* con, const struct iovec* iov, int 
 }
 #endif
 
-ssize_t net_con_recv(struct net_connection* con, void* buf, size_t len)
+static ssize_t net_con_recv_raw(struct net_connection* con, void* buf, size_t len)
 {
 	int ret;
 	if (!con->ssl)
@@ -103,6 +103,71 @@ ssize_t net_con_recv(struct net_connection* con, void* buf, size_t len)
 	if (ret > 0)
 		con->last_recv = net_get_time();
 	return ret;
+}
+
+ssize_t net_con_recv(struct net_connection* con, void* buf, size_t len)
+{
+	size_t held = MIN(con->prefetch_len, len);
+	ssize_t ret;
+
+	if (!held)
+		return net_con_recv_raw(con, buf, len);
+
+	memcpy(buf, con->prefetch, held);
+	con->prefetch_len -= held;
+	memmove(con->prefetch, con->prefetch + held, con->prefetch_len);
+	if (held == len)
+		return (ssize_t) held;
+
+	/* Read on: over TLS the rest of the record is already in the SSL layer,
+	   where no event announces it. An error here comes back on the next call. */
+	ret = net_con_recv_raw(con, (char*) buf + held, len - held);
+	return (ssize_t) held + (ret > 0 ? ret : 0);
+}
+
+ssize_t net_con_prefetch(struct net_connection* con, void* buf, size_t len)
+{
+	len = MIN(len, (size_t) NET_CON_PREFETCH_MAX);
+
+	while (con->prefetch_len < len)
+	{
+		ssize_t ret = net_con_recv_raw(con, con->prefetch + con->prefetch_len, len - con->prefetch_len);
+		if (ret < 0)
+			return ret;
+		if (ret == 0)
+			break;
+		con->prefetch_len += (size_t) ret;
+	}
+
+	len = MIN(len, con->prefetch_len);
+	memcpy(buf, con->prefetch, len);
+	return (ssize_t) len;
+}
+
+int net_con_accept_pause(struct net_connection* listener)
+{
+	switch (net_error())
+	{
+#ifdef WINSOCK
+		case WSAEMFILE:
+		case WSAENOBUFS:
+#else
+		case EMFILE:
+		case ENFILE:
+		case ENOBUFS:
+		case ENOMEM:
+#endif
+			net_con_update(listener, 0);
+			net_con_set_timeout(listener, 1);
+			return 1;
+		default:
+			return 0;
+	}
+}
+
+void net_con_accept_resume(struct net_connection* listener)
+{
+	net_con_update(listener, NET_EVENT_READ);
 }
 
 ssize_t net_con_peek(struct net_connection* con, void* buf, size_t len)
@@ -684,9 +749,11 @@ void net_con_set_timeout(struct net_connection* con, int seconds)
 
 void net_con_clear_timeout(struct net_connection* con)
 {
-	if (con->timeout && timeout_evt_is_scheduled(con->timeout))
+	if (con->timeout)
 	{
-		timeout_queue_remove(net_backend_get_timeout_queue(), con->timeout);
+		/* One that has fired is no longer scheduled, but still ours to free. */
+		if (timeout_evt_is_scheduled(con->timeout))
+			timeout_queue_remove(net_backend_get_timeout_queue(), con->timeout);
 		hub_free(con->timeout);
 		con->timeout = 0;
 	}

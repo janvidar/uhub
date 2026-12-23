@@ -27,8 +27,14 @@ struct ip_addr_encap;
 /**
  * A tally of currently-open connections per source IP address, used to enforce
  * the max_connections_per_ip limit. Addresses with a zero count are not stored.
+ *
+ * IPv6 addresses are counted by /64, the smallest network normally handed to one
+ * customer: whoever has one has every address in it.
  */
 struct ip_count;
+
+/** The address a connection from addr is counted under: itself, or its /64. */
+extern struct ip_addr_encap ipcount_key(const struct ip_addr_encap* addr);
 
 extern struct ip_count* ipcount_create(void);
 extern void ipcount_destroy(struct ip_count* c);

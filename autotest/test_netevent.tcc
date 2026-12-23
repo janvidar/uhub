@@ -14,6 +14,7 @@
 #include "core/eventid.h"
 #include "core/eventqueue.h"
 #include "core/hub.h"
+#include "core/ioqueue.h"
 #include "core/netevent.h"
 #include "core/pluginloader.h"
 #include "core/route.h"
@@ -269,5 +270,26 @@ EXO_TEST(netevent_kicked_sender_not_relayed, {
 	list_destroy(plugins.loaded);
 	if (peer != -1)
 		close(peer);
+	return ok;
+});
+
+
+/* A wakeup with nothing to read -- over TLS, a record of which only part has
+   arrived -- must not cost the user the partial line already received. */
+EXO_TEST(netevent_empty_read_keeps_partial_line, {
+	struct hub_user* user;
+	int peer = -1;
+	int ok;
+
+	user = ne_user(&peer);
+	if (!user)
+		return 0;
+	ok = write(peer, "HSUP ADBASE AD", 14) == 14;
+	net_event(user->connection, NET_EVENT_READ, user);
+	net_event(user->connection, NET_EVENT_READ, user);
+	ok = ok && user->recv_queue->size == 14 && !memcmp(user->recv_queue->buf, "HSUP ADBASE AD", 14);
+	hub_disconnect_user(ne_hub, user, quit_disconnected);
+	event_queue_process(ne_hub->queue); /* frees the user */
+	close(peer);
 	return ok;
 });
