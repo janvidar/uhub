@@ -1291,6 +1291,36 @@ EXO_TEST(adc_message_text_is_not_a_flag, {
 	return ok;
 });
 
+/* Nor is the SID of a QUI, or the description of a STA (#144). */
+EXO_TEST(adc_message_sid_is_not_a_flag, {
+	struct adc_message* plain = adc_msg_create("IQUI DIAA\n");
+	struct adc_message* full = adc_msg_create("IQUI MSAB IDAAAC MSbye DI1\n");
+	char* id = adc_msg_get_named_argument(full, "ID");
+	char* ms = adc_msg_get_named_argument(full, "MS");
+	int ok = !adc_msg_has_named_argument(plain, "DI")
+		&& id && !strcmp(id, "AAAC")
+		&& ms && !strcmp(ms, "bye")
+		&& adc_msg_has_named_argument(full, "DI") == 1;
+	hub_free(id);
+	hub_free(ms);
+	adc_msg_free(plain);
+	adc_msg_free(full);
+	return ok;
+});
+
+EXO_TEST(adc_message_status_text_is_not_a_flag, {
+	struct adc_message* msg = adc_msg_create("DSTA AAAB AAAC 141 PRotocol TOtok PRADCS/1.0\n");
+	struct adc_message* bare = adc_msg_create("ISTA 000 TOday\n");
+	char* pr = adc_msg_get_named_argument(msg, "PR");
+	int ok = pr && !strcmp(pr, "ADCS/1.0")
+		&& adc_msg_has_named_argument(msg, "TO")
+		&& !adc_msg_has_named_argument(bare, "TO");
+	hub_free(pr);
+	adc_msg_free(msg);
+	adc_msg_free(bare);
+	return ok;
+});
+
 /* -- arguments that clients would read differently ------------------------ */
 
 static int clean_is(const char* line, int unique, const char* keep, const char* expect)

@@ -672,23 +672,39 @@ struct adc_message* adc_msg_construct(fourcc_t fourcc, size_t size)
 
 
 /*
+ * How many positional arguments come before the named ones, for the messages
+ * where one of them can start with the name of a flag: the text of a MSG, the
+ * SID of a QUI ("DIAA") and the description of a STA.
+ */
+static int adc_msg_positional_arguments(const struct adc_message* cmd)
+{
+	const char* name = &cmd->cache[1];
+	if (!strncmp(name, "MSG", 3) || !strncmp(name, "QUI", 3))
+		return 1;
+	if (!strncmp(name, "STA", 3))
+		return 2;
+	return 0;
+}
+
+/*
  * Where the named arguments of a message may start: at the space before the
- * first of them, or the end of the message.
- *
- * The first argument of a MSG is its text, which is whatever the user typed: one
- * starting with "TS" or "HI" is not a timestamp or a history flag, and must be
- * neither read nor removed as one.
+ * first of them, or the end of the message. What comes before is neither read
+ * nor removed as one, whatever it starts with.
  */
 static int adc_msg_get_named_offset(struct adc_message* cmd)
 {
 	int offset = adc_msg_get_arg_offset(cmd);
-	const char* next;
+	int skip;
 
-	if (offset < 0 || (size_t) offset + 1 >= cmd->length || strncmp(&cmd->cache[1], "MSG", 3))
+	if (offset < 0)
 		return offset;
 
-	next = memchr(&cmd->cache[offset + 1], ' ', cmd->length - (offset + 1));
-	return next ? (int) (next - cmd->cache) : (int) cmd->length;
+	for (skip = adc_msg_positional_arguments(cmd); skip > 0 && (size_t) offset + 1 < cmd->length; skip--)
+	{
+		const char* next = memchr(&cmd->cache[offset + 1], ' ', cmd->length - (offset + 1));
+		offset = next ? (int) (next - cmd->cache) : (int) cmd->length;
+	}
+	return offset;
 }
 
 
