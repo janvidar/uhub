@@ -75,22 +75,21 @@ static void signal_wake_callback(struct uhub_notify_handle* handle, void* ptr)
 	(void) ptr;
 }
 
+/* The signal that asked for a shutdown, for the main loop to log. */
+static volatile sig_atomic_t g_shutdown_signal = 0;
+
+/* Async-signal-safe calls only. Logging in particular is not: when the signal
+   interrupts the logger, it waits forever for a lock its own thread holds. */
 void hub_handle_signal(int sig)
 {
 	struct hub_info* hub = g_hub;
+	int err = errno;
+
+	if (!hub)
+		return;
 
 	switch (sig)
 	{
-		case SIGINT:
-			LOG_INFO("Interrupted. Shutting down...");
-			hub->status = hub_status_shutdown;
-			break;
-
-		case SIGTERM:
-			LOG_INFO("Terminated. Shutting down...");
-			hub->status = hub_status_shutdown;
-			break;
-
 		case SIGPIPE:
 			return; /* nothing to react to; do not wake the loop */
 
@@ -98,13 +97,16 @@ void hub_handle_signal(int sig)
 			hub->status = hub_status_restart;
 			break;
 
+		case SIGINT:
+		case SIGTERM:
 		default:
-			LOG_TRACE("hub_handle_signal(): caught unknown signal: %d", signal);
+			g_shutdown_signal = sig;
 			hub->status = hub_status_shutdown;
 			break;
 	}
 
 	net_notify_signal_async(g_signal_wake);
+	errno = err;
 }
 
 static int signals[] =
@@ -115,6 +117,23 @@ static int signals[] =
 	SIGHUP,  /* reload configuration */
 	0
 };
+
+/*
+ * Hold back the signals that change hub->status while the configuration is
+ * being (re)read, and let them through once it is in place: hub_set_variables()
+ * sets the status itself, which would lose a shutdown or reload asked for in
+ * the meantime. It also keeps a SIGHUP that comes before the handlers are
+ * installed from killing the process.
+ */
+static void hold_signals(int hold)
+{
+	sigset_t set;
+	sigemptyset(&set);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGHUP);
+	sigprocmask(hold ? SIG_BLOCK : SIG_UNBLOCK, &set, NULL);
+}
 
 void setup_signal_handlers(struct hub_info* hub)
 {
@@ -171,9 +190,9 @@ void shutdown_signal_handlers(struct hub_info* hub)
 static int   g_worker_index = -1; /* >= 0 inside a worker, else master/single */
 static int   g_worker_count = 0;
 static char  g_worker_secret[33] = {0};
-static char  g_worker_dir[80] = {0};
+static char  g_worker_dir[80] = {0}; /* leaves room for "/wN.sock" in a sun_path */
 static pid_t* g_worker_pids = 0;
-static volatile sig_atomic_t g_master_stop = 0;
+static const int master_signals[] = { SIGTERM, SIGINT, SIGHUP, SIGCHLD, 0 };
 
 static int resolve_worker_count(int configured)
 {
@@ -221,10 +240,12 @@ static void apply_worker_overrides(struct hub_config* cfg)
 	set_config_str(&cfg->link_peer, peers);
 }
 
+/* Never runs: the master keeps its signals blocked and takes them with
+   sigwait(). Installed because a signal whose disposition is to be ignored, as
+   SIGCHLD's is by default, may be discarded even while blocked. */
 static void master_signal(int sig)
 {
 	(void) sig;
-	g_master_stop = 1;
 }
 
 static pid_t spawn_worker(int index, int count);
@@ -234,18 +255,28 @@ int main_loop(); /* forward */
 static int run_master(int n)
 {
 	struct hub_config cfg;
-	char dir[80];
+	char dir[sizeof(g_worker_dir)];
+	int len;
 	unsigned char rnd[16];
 	struct sigaction act;
+	sigset_t set;
+	int stop = 0;
 	int i;
 
 	if (read_config(arg_config, &cfg, !arg_have_config) == -1)
 		return -1;
-	snprintf(dir, sizeof(dir), "%s/uhub-%d", cfg.worker_socket_dir, (int) getpid());
+	len = snprintf(dir, sizeof(dir), "%s/uhub-XXXXXX", cfg.worker_socket_dir);
 	free_config(&cfg);
+	if (len < 0 || (size_t) len >= sizeof(dir))
+	{
+		LOG_FATAL("Unable to create worker socket directory: worker_socket_dir is too long");
+		return -1;
+	}
 
-	/* Private runtime directory for the inter-worker sockets. */
-	if (mkdir(dir, 0700) == -1 && errno != EEXIST)
+	/* Private runtime directory for the inter-worker sockets. mkdtemp() makes a
+	   new one (mode 0700) or fails: with a name another user could guess and
+	   create first, that user would own the directory the sockets are in. */
+	if (!mkdtemp(dir))
 	{
 		LOG_FATAL("Unable to create worker socket directory %s: %s", dir, strerror(errno));
 		return -1;
@@ -256,6 +287,7 @@ static int run_master(int n)
 	if (RAND_bytes(rnd, sizeof(rnd)) != 1)
 	{
 		LOG_FATAL("Unable to generate worker link secret");
+		rmdir(dir);
 		return -1;
 	}
 	for (i = 0; i < (int) sizeof(rnd); i++)
@@ -267,33 +299,58 @@ static int run_master(int n)
 
 	memset(&act, 0, sizeof(act));
 	act.sa_handler = master_signal;
-	sigaction(SIGTERM, &act, 0);
-	sigaction(SIGINT, &act, 0);
+	sigemptyset(&set);
+	for (i = 0; master_signals[i]; i++)
+	{
+		sigaction(master_signals[i], &act, 0);
+		sigaddset(&set, master_signals[i]);
+	}
+
+	/* Blocked before the first fork, so that no signal is missed between
+	   looking for dead workers and waiting for the next one. */
+	sigprocmask(SIG_BLOCK, &set, NULL);
 
 	LOG_INFO("Starting logical hub with %d worker processes (sockets in %s)", n, dir);
 	for (i = 0; i < n; i++)
 		g_worker_pids[i] = spawn_worker(i, n);
 
-	while (!g_master_stop)
+	while (!stop)
 	{
 		int status;
-		pid_t dead = waitpid(-1, &status, 0);
-		if (dead < 0)
+		int sig = 0;
+		pid_t dead;
+
+		while ((dead = waitpid(-1, &status, WNOHANG)) > 0)
 		{
-			if (errno == EINTR)
-				continue;
-			break;
-		}
-		if (g_master_stop)
-			break;
-		for (i = 0; i < n; i++)
-		{
-			if (g_worker_pids[i] == dead)
+			for (i = 0; i < n; i++)
 			{
-				LOG_WARN("worker %d (pid %d) exited; restarting", i, (int) dead);
-				g_worker_pids[i] = spawn_worker(i, n);
-				break;
+				if (g_worker_pids[i] == dead)
+				{
+					LOG_WARN("worker %d (pid %d) exited; restarting", i, (int) dead);
+					g_worker_pids[i] = spawn_worker(i, n);
+					break;
+				}
 			}
+		}
+
+		if (sigwait(&set, &sig) != 0)
+			break;
+
+		if (sig == SIGTERM || sig == SIGINT)
+		{
+			stop = 1;
+		}
+		else if (sig == SIGHUP)
+		{
+			/* The workers re-read the configuration, each for itself. The
+			   master has only its log to reopen, for a rotated file. */
+			hub_log_shutdown();
+			hub_log_initialize(arg_log, arg_log_syslog);
+			hub_set_log_verbosity(arg_verbose);
+			LOG_INFO("Reloading %d workers...", n);
+			for (i = 0; i < n; i++)
+				if (g_worker_pids[i] > 0)
+					kill(g_worker_pids[i], SIGHUP);
 		}
 	}
 
@@ -316,10 +373,17 @@ static pid_t spawn_worker(int index, int count)
 	pid_t pid = fork();
 	if (pid == 0)
 	{
-		/* Worker: reset the master's signal disposition (main_loop installs the
-		   hub's own handlers) and re-enter as a hub with overridden config. */
-		signal(SIGTERM, SIG_DFL);
-		signal(SIGINT, SIG_DFL);
+		/* Worker: reset the master's signal dispositions (main_loop installs
+		   the hub's own handlers) and re-enter as a hub with overridden config.
+		   The signals main_loop holds back stay blocked until it is ready for
+		   them, so one sent to a worker that is still starting is kept. */
+		sigset_t set;
+		int i;
+		for (i = 0; master_signals[i]; i++)
+			signal(master_signals[i], SIG_DFL);
+		sigemptyset(&set);
+		sigaddset(&set, SIGCHLD);
+		sigprocmask(SIG_UNBLOCK, &set, NULL);
 		g_worker_index = index;
 		g_worker_count = count;
 		exit(main_loop());
@@ -359,6 +423,10 @@ int main_loop()
 
 	do
 	{
+#ifndef WIN32
+		hold_signals(1);
+#endif
+
 		if (hub)
 		{
 			LOG_INFO("Reloading configuration files...");
@@ -421,7 +489,16 @@ int main_loop()
 			announce_pending = 0;
 		}
 
+#ifndef WIN32
+		hold_signals(0);
+#endif
+
 		hub_event_loop(hub);
+
+#ifndef WIN32
+		if (g_shutdown_signal)
+			LOG_INFO("%s. Shutting down...", g_shutdown_signal == SIGINT ? "Interrupted" : "Terminated");
+#endif
 
 		hub_free_variables(hub);
 		acl_shutdown(&acl);
