@@ -18,7 +18,6 @@
  */
 
 #include "system.h"
-#include <sys/stat.h>
 #include "util/cbuffer.h"
 #include "util/memory.h"
 #include "network/ipcalc.h"
@@ -37,7 +36,7 @@ struct welcome_data
 	char* rules_file;
 	char* rules;
 	int rtf0; /* send the motd/rules as rich text (RTF0) where supported */
-	time_t motd_changed; /* when the motd file was last changed, as read */
+	time_t motd_loaded; /* when the motd was read, and so first shown */
 	int again_days;      /* HIS0: show a returning user the motd again after this long away */
 	struct plugin_command_handle* cmd_motd;
 	struct plugin_command_handle* cmd_rules;
@@ -67,9 +66,10 @@ static char* read_file(const char* filename)
 
 int read_motd(struct welcome_data* data)
 {
-	struct stat st;
 	data->motd = read_file(data->motd_file);
-	data->motd_changed = stat(data->motd_file, &st) == 0 ? st.st_mtime : time(NULL);
+	/* Not when the file was changed: it is read only here, and until then users
+	   were shown the text before it, whatever the time on the file. */
+	data->motd_loaded = time(NULL);
 	return !!data->motd;
 }
 
@@ -317,8 +317,9 @@ static void send_rules(struct plugin_handle* plugin, struct plugin_user* user)
 
 /*
  * HIS0: a user coming back that named in its login when it last heard from the
- * hub has been shown the motd, unless it changed since, or the user has been
- * away longer than 'again' days (0: show it every time).
+ * hub has been shown the motd, unless it was loaded since, or the user has been
+ * away longer than 'again' days (0: show it every time). What was shown before a
+ * restart is not known, so everyone is shown the motd once after one.
  */
 static int motd_seen(struct plugin_handle* plugin, struct plugin_user* user)
 {
@@ -339,7 +340,7 @@ static int motd_seen(struct plugin_handle* plugin, struct plugin_user* user)
 	if (now - since > (time_t) data->again_days * 24 * 60 * 60)
 		return 0;
 
-	return data->motd_changed < since;
+	return data->motd_loaded < since;
 }
 
 static void on_user_login(struct plugin_handle* plugin, struct plugin_user* user)

@@ -132,6 +132,14 @@ static int mch_send_line(struct plugin_handle* p, struct plugin_user* u, time_t 
 	return 1;
 }
 
+/* The bytes the hub says may be replayed. */
+static size_t mch_space;
+
+static size_t mch_get_space(struct plugin_handle* p, struct plugin_user* u)
+{
+	(void) p; (void) u; return mch_space;
+}
+
 static int mch_send_end(struct plugin_handle* p, struct plugin_user* u, size_t count, int gap)
 {
 	(void) p; (void) u;
@@ -150,6 +158,7 @@ static void mch_wire(struct plugin_handle* plugin)
 	plugin->hub.get_time = mch_get_time;
 	plugin->hub.send_history_line = mch_send_line;
 	plugin->hub.send_history_end = mch_send_end;
+	plugin->hub.get_history_space = mch_get_space;
 	plugin->hub.get_user_nick = mch_get_nick;
 	plugin->hub.send_message = mch_send_message;
 	plugin->hub.command_add = mch_command_add;
@@ -169,6 +178,7 @@ static int mch_start(const char* config)
 	mch_his0 = 0;
 	mch_since = 0;
 	mch_now = 0;
+	mch_space = 65536;
 	mch_wire(&mch_plugin);
 	return mod_chat_history_register(&mch_plugin, config) == 0
 		&& mch_cmd_history != NULL;
@@ -560,4 +570,142 @@ EXO_TEST(mch_his0_reads_a_database_from_before, {
 		return 0;
 	mch_login_his0(1767225610);
 	return mch_end_count == 1 && !mch_end_gap;
+});
+
+/* What does not fit the user's send queue is left out, oldest first, and told of
+   as a gap -- queueing it all would get the user disconnected. */
+EXO_TEST(mch_his0_replay_is_bounded_in_bytes, {
+	char big[1001];
+	int i;
+	if (!mch_start_at("", 900))
+		return 0;
+	memset(big, ' ', sizeof(big) - 1); /* twice as long once escaped */
+	big[sizeof(big) - 1] = '\0';
+	for (i = 0; i < 10; i++)
+	{
+		big[0] = (char) ('0' + i);
+		mch_say_at(1000 + i, big, 0);
+	}
+	mch_space = 5000;
+	mch_login_his0(950);
+	if (mch_end_count != 2 || !mch_end_gap
+		|| strncmp(mch_replayed, "1008|", 5) || !strstr(mch_replayed, "\n1009|"))
+		return 0;
+	/* A newcomer named no time for there to be a gap after. */
+	mch_login_his0(0);
+	if (mch_end_count != 2 || mch_end_gap)
+		return 0;
+	mch_space = 0;
+	mch_login_his0(950);
+	return mch_ends == 1 && mch_end_count == 0 && mch_end_gap;
+});
+
+/* More kept than a lowered history_max allows: the newest are sent, and the rest
+   is a gap. */
+EXO_TEST(mch_his0_lowered_history_max_keeps_the_newest, {
+	/* The file is first opened with the clock at 900, so its history begins there. */
+	remove(MCH_DB);
+	if (!mch_start(""))
+		return 0;
+	mod_chat_history_unregister(&mch_plugin);
+	mch_wire(&mch_plugin);
+	mch_now = 900;
+	if (mod_chat_history_register(&mch_plugin, "file=" MCH_DB) != 0)
+		return 0;
+	mch_say_at(1000, "one", 0);
+	mch_say_at(1001, "two", 0);
+	mch_say_at(1002, "three", 0);
+	if (!mch_start("file=" MCH_DB " history_max=2"))
+		return 0;
+	mch_login_his0(950);
+	if (mch_end_count != 2 || !mch_end_gap || strstr(mch_replayed, "|one\n")
+		|| !strstr(mch_replayed, "|two\n") || !strstr(mch_replayed, "|three\n"))
+		return 0;
+	mch_login_his0(1001);
+	return mch_end_count == 2 && !mch_end_gap;
+});
+
+/* A line let go in the very second the user left may not have reached it. */
+EXO_TEST(mch_his0_gap_in_the_second_named, {
+	if (!mch_start_at("history_max=1", 900))
+		return 0;
+	mch_say_at(1000, "x", 0);
+	mch_say_at(1000, "y", 0);
+	mch_say_at(1005, "z", 0);
+	mch_login_his0(1000);
+	if (!mch_end_gap || mch_end_count != 1)
+		return 0;
+	mch_login_his0(1001);
+	return !mch_end_gap && mch_end_count == 1;
+});
+
+/* history_connect=0 sends a returning user nothing either, but says so. */
+EXO_TEST(mch_his0_history_connect_off, {
+	if (!mch_start_at("history_connect=0", 900))
+		return 0;
+	mch_say_at(1000, "read", 0);
+	mch_say_at(1010, "missed", 0);
+	mch_login_his0(1000);
+	if (mch_ends != 1 || mch_end_count || mch_replayed[0] || !mch_end_gap)
+		return 0;
+	mch_login_his0(1010);
+	return mch_ends == 1 && !mch_end_count && !mch_replayed[0] && !mch_end_gap;
+});
+
+/* A database that cannot be brought up to date fails the load, rather than
+   loading a plugin that keeps nothing; once it can, it loads. */
+EXO_TEST(mch_locked_upgrade_fails_the_load, {
+	struct plugin_handle p;
+	sqlite3* db;
+	int rc;
+	remove(MCH_DB);
+	if (sqlite3_open(MCH_DB, &db))
+		return 0;
+	sqlite3_exec(db, "CREATE TABLE chat_history (from_nick CHAR, message TEXT, time TIMESTAMP DEFAULT (DATETIME('NOW')));"
+		"INSERT INTO chat_history (from_nick, message) VALUES ('Bob', 'x');"
+		"BEGIN IMMEDIATE;", NULL, NULL, NULL);
+	mch_wire(&p);
+	rc = mod_chat_history_register(&p, "file=" MCH_DB);
+	sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+	sqlite3_close(db);
+	if (rc != -1 || p.ptr || !p.error_msg)
+		return 0;
+	return mch_start("file=" MCH_DB);
+});
+
+/* A line from a linked hub is kept like any other, however often it is said. */
+EXO_TEST(mch_linked_lines_are_kept, {
+	if (!mch_start_at("", 900))
+		return 0;
+	mch_say_at(1000, "from afar", PLUGIN_CHAT_LINKED | PLUGIN_CHAT_ACTION);
+	mch_say_at(1000, "from afar", PLUGIN_CHAT_LINKED);
+	mch_login_his0(1000);
+	return mch_end_count == 2 && !mch_end_gap
+		&& !strcmp(mch_replayed,
+			"1000|Alice|AL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CE|1|from afar\n"
+			"1000|Alice|AL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CEAL1CE|0|from afar\n");
+});
+
+/* Workers of one hub share the file: the one a line was said on has written it by
+   the time the others are told, and they do not write it again. */
+EXO_TEST(mch_shared_file_keeps_a_line_once, {
+	struct plugin_handle other;
+	int ok;
+	remove(MCH_DB);
+	if (!mch_start("file=" MCH_DB))
+		return 0;
+	mch_wire(&other);
+	if (mod_chat_history_register(&other, "file=" MCH_DB) != 0)
+		return 0;
+	mch_now = 1000;
+	other.funcs.on_user_chat_message(&other, mch_as_puser(&mch_alice), "once", 0);
+	mch_say_at(1000, "once", PLUGIN_CHAT_LINKED);
+	mch_now = 1001;
+	other.funcs.on_user_chat_message(&other, mch_as_puser(&mch_alice), "once", 0);
+	mch_say_at(1001, "once", PLUGIN_CHAT_LINKED);
+	/* Said here by the same user, later: not the same line. */
+	mch_say_at(1100, "once", PLUGIN_CHAT_LINKED);
+	ok = mch_history(100, 1) && mch_sent_lines() == 3;
+	mod_chat_history_unregister(&other);
+	return ok;
 });

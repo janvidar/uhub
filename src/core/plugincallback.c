@@ -28,6 +28,7 @@
 #include "core/commands.h"
 #include "core/config.h"
 #include "core/hub.h"
+#include "core/ioqueue.h"
 #include "core/plugincallback.h"
 #include "core/plugininvoke.h"
 #include "core/pluginloader.h"
@@ -821,8 +822,23 @@ static int cbfunc_send_history_end(struct plugin_handle* plugin, struct plugin_u
 
 static time_t cbfunc_get_time(struct plugin_handle* plugin)
 {
-	(void) plugin;
-	return net_get_time();
+	struct hub_info* hub = plugin_get_hub(plugin);
+	return hub && hub->chat_line_time ? hub->chat_line_time : net_get_time();
+}
+
+/* Half the hard send queue limit, less what is queued already: the other half is
+   for what else a login brings (a motd, live chat) before the client reads. */
+static size_t cbfunc_get_history_space(struct plugin_handle* plugin, struct plugin_user* user)
+{
+	size_t limit;
+	size_t queued;
+
+	if (!user || !as_hub_user(user)->send_queue)
+		return 0;
+
+	limit = get_max_send_queue(plugin_get_hub(plugin)) / 2;
+	queued = ioq_send_get_bytes(as_hub_user(user)->send_queue);
+	return queued < limit ? limit - queued : 0;
 }
 
 static char* cbfunc_get_hub_name(struct plugin_handle* plugin)
@@ -921,6 +937,7 @@ void plugin_register_callback_functions(struct plugin_handle* handle)
 	handle->hub.send_history_line = cbfunc_send_history_line;
 	handle->hub.send_history_end = cbfunc_send_history_end;
 	handle->hub.get_time = cbfunc_get_time;
+	handle->hub.get_history_space = cbfunc_get_history_space;
 }
 
 void plugin_unregister_callback_functions(struct plugin_handle* handle)

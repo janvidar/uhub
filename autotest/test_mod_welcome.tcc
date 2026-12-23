@@ -1,4 +1,5 @@
 #include "system.h"
+#include <utime.h>
 #include "plugin_api/handle.h"
 
 /*
@@ -163,4 +164,41 @@ EXO_TEST(mw_his0_no_time_or_not_agreed_is_shown, {
 
 EXO_TEST(mw_his0_again_must_be_days, {
 	return mw_shown("again=soon", 1, 60, 3600) == -1;
+});
+
+/* A file older than the user's last visit, but loaded after it, is new to it. */
+EXO_TEST(mw_his0_old_file_loaded_since_is_shown, {
+	struct utimbuf old;
+	FILE* fp = fopen(MW_FILE, "wb");
+	const time_t now = time(NULL);
+	int ok;
+
+	if (!fp)
+		return 0;
+	fputs("Hello", fp);
+	fclose(fp);
+	old.actime = old.modtime = now - 7200;
+	if (utime(MW_FILE, &old))
+		return 0;
+
+	memset(&mw_plugin, 0, sizeof(mw_plugin));
+	mw_plugin.hub.get_user_nick = mw_get_nick;
+	mw_plugin.hub.get_user_credentials = mw_get_credentials;
+	mw_plugin.hub.send_message = mw_send_message;
+	mw_plugin.hub.command_add = mw_command;
+	mw_plugin.hub.command_del = mw_command;
+	mw_plugin.hub.user_supports_history = mw_supports_history;
+	mw_plugin.hub.get_user_history_since = mw_get_since;
+	mw_plugin.hub.get_time = mw_get_time;
+	mw_his0 = 1;
+	mw_since = now - 3600;
+	mw_now = now;
+	mw_sent[0] = '\0';
+	ok = mod_welcome_register(&mw_plugin, "motd=" MW_FILE) == 0;
+	remove(MW_FILE);
+	if (!ok)
+		return 0;
+	mw_plugin.funcs.on_user_login(&mw_plugin, NULL);
+	mod_welcome_unregister(&mw_plugin);
+	return !strcmp(mw_sent, "Hello");
 });

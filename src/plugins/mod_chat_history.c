@@ -41,6 +41,12 @@
 /* Initial size for the reply buffer; cbuffer grows on demand. */
 #define HISTORY_BUFFER_HINT 1024
 
+/* How long to wait for another process (a backup, an sqlite3 shell) to let go of
+   the database. Short while running, since the hub is single-threaded and waits
+   with it; longer at startup, where giving up means the plugin does not load. */
+#define SQL_BUSY_TIMEOUT_MS         1000
+#define SQL_BUSY_TIMEOUT_STARTUP_MS 5000
+
 struct chat_history_data
 {
 	size_t history_max;	///<<< "the maximum number of chat messages kept in history."
@@ -105,6 +111,11 @@ static int sql_execute(struct chat_history_data* sql, int (*callback)(void* ptr,
 	return rc;
 }
 
+/* How many seconds back to look for a line another worker has written. Its time is
+   the same as here with chat_timestamps on; with them off it is when each was
+   told of it. */
+#define HISTORY_SHARED_WINDOW "5"
+
 /* The hub's clock, as it stamped the line it relays (TS), where it can say. */
 static time_t history_now(struct plugin_handle* plugin)
 {
@@ -114,7 +125,27 @@ static time_t history_now(struct plugin_handle* plugin)
 /* A line's time in seconds, for a row written before the ts column existed too. */
 #define HISTORY_TS "COALESCE(ts, CAST(strftime('%%s', time) AS INTEGER))"
 
-static void create_tables(struct plugin_handle* plugin)
+/* Whether a query runs, and yields a row where one is needed. */
+static int query_works(struct chat_history_data* data, const char* query, int need_row)
+{
+	sqlite3_stmt* stmt;
+	int rc;
+
+	if (sqlite3_prepare_v2(data->db, query, -1, &stmt, NULL) != SQLITE_OK)
+		return 0;
+	rc = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	return rc == SQLITE_ROW || (!need_row && rc == SQLITE_DONE);
+}
+
+/*
+ * Create the tables, or bring those of an older version up to date.
+ *
+ * @return 1 if the database is as the rest of the plugin needs it, or 0 if not --
+ *         when another process holds it locked, for one. Nothing would be kept
+ *         then, so it has to be noticed here.
+ */
+static int create_tables(struct plugin_handle* plugin)
 {
 	const char* table_create = "CREATE TABLE IF NOT EXISTS chat_history"
 		"("
@@ -123,14 +154,16 @@ static void create_tables(struct plugin_handle* plugin)
 			"time TIMESTAMP DEFAULT (DATETIME('NOW')),"
 			"ts INTEGER,"
 			"cid TEXT,"
-			"flags INTEGER DEFAULT 0"
+			"flags INTEGER DEFAULT 0,"
+			"linked INTEGER DEFAULT 0"
 		");";
 
 	/*
-	 * 'floor' is the time before which what is kept is not the whole of what was
-	 * said: when the history began, or the newest line since let go. A user who
-	 * last heard from the hub before it is told it may have missed something
-	 * (HIS0's GP1).
+	 * 'floor' is the earliest time from which everything said is kept: when the
+	 * history began, or the second after the newest line since let go -- a user
+	 * may have left within that line's second without having received it. A user
+	 * who last heard from the hub before the floor is told it may have missed
+	 * something (HIS0's GP1).
 	 */
 	const char* meta_create = "CREATE TABLE IF NOT EXISTS chat_history_meta"
 		"("
@@ -146,6 +179,7 @@ static void create_tables(struct plugin_handle* plugin)
 	sql_execute(data, null_callback, NULL, "ALTER TABLE chat_history ADD COLUMN ts INTEGER;");
 	sql_execute(data, null_callback, NULL, "ALTER TABLE chat_history ADD COLUMN cid TEXT;");
 	sql_execute(data, null_callback, NULL, "ALTER TABLE chat_history ADD COLUMN flags INTEGER DEFAULT 0;");
+	sql_execute(data, null_callback, NULL, "ALTER TABLE chat_history ADD COLUMN linked INTEGER DEFAULT 0;");
 
 	sql_execute(data, null_callback, NULL, meta_create);
 
@@ -155,6 +189,9 @@ static void create_tables(struct plugin_handle* plugin)
 		"INSERT OR IGNORE INTO chat_history_meta (key, value) VALUES ('floor', "
 		"COALESCE((SELECT MIN(" HISTORY_TS ") FROM chat_history), %lld));",
 		(long long) history_now(plugin));
+
+	return query_works(data, "SELECT from_nick, message, time, ts, cid, flags, linked FROM chat_history LIMIT 1;", 0)
+		&& query_works(data, "SELECT value FROM chat_history_meta WHERE key = 'floor';", 1);
 }
 
 /**
@@ -169,25 +206,34 @@ static void history_add(struct plugin_handle* plugin, struct plugin_user* from, 
 	const char* cid = plugin->hub.get_user_cid ? plugin->hub.get_user_cid(plugin, from) : NULL;
 
 	/* Kept under the time the hub stamped it with, which is what a returning
-	   client names, and with who said it and what it was, to replay it as it was. */
-	rc = sqlite3_prepare_v2(data->db, "INSERT INTO chat_history (from_nick, message, time, ts, cid, flags) VALUES(?, ?, DATETIME(?, 'unixepoch'), ?, ?, ?);", -1, &stmt, NULL);
+	   client names, and with who said it and what it was, to replay it as it was.
+
+	   A line from a linked hub is left out if that hub has written it here
+	   already: the workers of one hub share the database file, and each is told
+	   of every line. It was written before it was sent to us, as a line of its
+	   own (linked = 0), so one that another peer brought is no reason to. */
+	rc = sqlite3_prepare_v2(data->db,
+		"INSERT INTO chat_history (from_nick, message, time, ts, cid, flags, linked) "
+		"SELECT ?1, ?2, DATETIME(?3, 'unixepoch'), ?3, ?4, ?5, ?6 WHERE ?6 = 0 OR NOT EXISTS "
+		"(SELECT 1 FROM chat_history WHERE linked = 0 AND cid = ?4 AND message = ?2 AND ts BETWEEN ?3 - " HISTORY_SHARED_WINDOW " AND ?3);",
+		-1, &stmt, NULL);
 	if (rc == SQLITE_OK)
 	{
 		sqlite3_bind_text(stmt, 1, plugin->hub.get_user_nick(plugin, from), -1, SQLITE_STATIC);
 		sqlite3_bind_text(stmt, 2, message, -1, SQLITE_STATIC);
 		sqlite3_bind_int64(stmt, 3, (sqlite3_int64) now);
-		sqlite3_bind_int64(stmt, 4, (sqlite3_int64) now);
 		if (cid && *cid)
-			sqlite3_bind_text(stmt, 5, cid, -1, SQLITE_STATIC);
+			sqlite3_bind_text(stmt, 4, cid, -1, SQLITE_STATIC);
 		else
-			sqlite3_bind_null(stmt, 5);
-		sqlite3_bind_int(stmt, 6, flags & (PLUGIN_CHAT_ACTION | PLUGIN_CHAT_RICH_TEXT));
+			sqlite3_bind_null(stmt, 4);
+		sqlite3_bind_int(stmt, 5, flags & (PLUGIN_CHAT_ACTION | PLUGIN_CHAT_RICH_TEXT));
+		sqlite3_bind_int(stmt, 6, (flags & PLUGIN_CHAT_LINKED) ? 1 : 0);
 		sqlite3_step(stmt);
 		sqlite3_finalize(stmt);
 	}
 
-	/* What is about to be let go moves the floor up to it. */
-	rc = sqlite3_prepare_v2(data->db, "UPDATE chat_history_meta SET value = MAX(value, COALESCE((SELECT MAX(" "COALESCE(ts, CAST(strftime('%s', time) AS INTEGER))" ") FROM chat_history WHERE rowid <= (SELECT rowid FROM chat_history ORDER BY rowid DESC LIMIT ?,1)), value)) WHERE key = 'floor';", -1, &stmt, NULL);
+	/* What is about to be let go moves the floor past it. */
+	rc = sqlite3_prepare_v2(data->db, "UPDATE chat_history_meta SET value = MAX(value, COALESCE((SELECT MAX(" "COALESCE(ts, CAST(strftime('%s', time) AS INTEGER))" ") + 1 FROM chat_history WHERE rowid <= (SELECT rowid FROM chat_history ORDER BY rowid DESC LIMIT ?,1)), value)) WHERE key = 'floor';", -1, &stmt, NULL);
 	if (rc == SQLITE_OK)
 	{
 		sqlite3_bind_int(stmt, 1, (int)data->history_max);
@@ -264,20 +310,57 @@ static void append_messages(struct cbuffer* buf, struct linked_list* found)
 }
 
 /* One row read back to replay under HIS0. */
+struct history_replay_line
+{
+	char* nick;
+	char* message;
+	char* cid;
+	time_t when;
+	int flags;
+};
+
+static void replay_line_free(void* ptr)
+{
+	struct history_replay_line* line = (struct history_replay_line*) ptr;
+	if (!line)
+		return;
+	hub_free(line->nick);
+	hub_free(line->message);
+	hub_free(line->cid);
+	hub_free(line);
+}
+
+/* The rows to replay, collected newest first so that what does not fit is the
+   oldest. */
 struct history_replay
 {
-	struct plugin_handle* plugin;
-	struct plugin_user* user;
-	size_t count;
+	struct linked_list* lines;
+	size_t max;	///<<< "the most lines to replay"
+	size_t space;	///<<< "bytes left to replay them in"
+	int withheld;	///<<< "there was more than that"
 };
+
+/* Room for the command, the flags and a timestamp, on top of the strings. */
+#define HISTORY_LINE_OVERHEAD 64
+
+/* The length of a string once escaped for the wire. */
+static size_t escaped_length(const char* str)
+{
+	size_t len = 0;
+	for (; *str; str++)
+		len += (*str == ' ' || *str == '\n' || *str == '\\') ? 2 : 1;
+	return len;
+}
 
 static int replay_callback(void* ptr, int argc, char **argv, char **colName)
 {
 	struct history_replay* replay = (struct history_replay*) ptr;
+	struct history_replay_line* line;
 	const char* nick = NULL;
 	const char* message = NULL;
 	const char* cid = NULL;
 	time_t when = 0;
+	size_t size;
 	int flags = 0;
 	int i;
 
@@ -300,8 +383,21 @@ static int replay_callback(void* ptr, int argc, char **argv, char **colName)
 	if (!nick || !message)
 		return 0;
 
-	if (replay->plugin->hub.send_history_line(replay->plugin, replay->user, when, nick, cid, message, flags))
-		replay->count++;
+	size = escaped_length(message) + escaped_length(nick) + (cid ? strlen(cid) : 0) + HISTORY_LINE_OVERHEAD;
+	if (list_size(replay->lines) >= replay->max || size > replay->space)
+	{
+		replay->withheld = 1;
+		return 1; /* stops the query */
+	}
+	replay->space -= size;
+
+	line = (struct history_replay_line*) hub_malloc_zero(sizeof(struct history_replay_line));
+	line->nick = hub_strdup(nick);
+	line->message = hub_strdup(message);
+	line->cid = cid ? hub_strdup(cid) : NULL;
+	line->when = when;
+	line->flags = flags;
+	list_append(replay->lines, line);
 	return 0;
 }
 
@@ -324,29 +420,45 @@ static time_t history_floor(struct chat_history_data* data)
  * user named on, the second itself included -- a line said in it may not have
  * reached the user before it left, and one that did is recognised by it. A user
  * that named no time gets what a newcomer is shown.
+ *
+ * What is sent is bounded in bytes as well as lines: all of it is queued at once,
+ * and a user whose send queue overflows is disconnected. The newest lines are the
+ * ones kept, and a returning user is told of the rest as a gap.
  */
 static void replay_history(struct plugin_handle* plugin, struct plugin_user* user)
 {
 	struct chat_history_data* data = (struct chat_history_data*) plugin->ptr;
-	struct history_replay replay = { plugin, user, 0 };
+	struct history_replay replay = { NULL, 0, (size_t) -1, 0 };
+	struct history_replay_line* line;
 	const time_t since = plugin->hub.get_user_history_since(plugin, user);
-	/* Built in two steps, and each a format for the next: HISTORY_TS goes in as
-	   an argument, so its escaped '%%' is read only by sql_execute. */
-	const char* columns = "SELECT rowid AS r, from_nick, message, cid, flags, " HISTORY_TS " AS at FROM chat_history";
-	char query[512];
+	/* The second named is left out where nothing is to be replayed: a user that
+	   has read everything names the last line's, and has missed nothing. */
+	const time_t from = (since > 0 && !data->history_connect) ? since + 1 : since;
+	size_t count = 0;
 
-	if (since > 0)
-	{
-		snprintf(query, sizeof(query), "%s WHERE %s >= %%lld ORDER BY rowid ASC LIMIT %%d;", columns, HISTORY_TS);
-		sql_execute(data, replay_callback, &replay, query, (long long) since, (int) data->history_max);
-	}
-	else if (data->history_connect)
-	{
-		snprintf(query, sizeof(query), "SELECT * FROM (%s ORDER BY rowid DESC LIMIT %%d) ORDER BY r ASC;", columns);
-		sql_execute(data, replay_callback, &replay, query, (int) data->history_connect);
-	}
+	if (plugin->hub.get_history_space)
+		replay.space = plugin->hub.get_history_space(plugin, user);
 
-	plugin->hub.send_history_end(plugin, user, replay.count, since > 0 && since < history_floor(data));
+	/* history_connect=0 sends no history at login, to anyone. */
+	if (data->history_connect)
+		replay.max = since > 0 ? data->history_max : data->history_connect;
+
+	replay.lines = list_create();
+	sql_execute(data, replay_callback, &replay,
+		"SELECT from_nick, message, cid, flags, " HISTORY_TS " AS at FROM chat_history "
+		"WHERE " HISTORY_TS " >= %lld ORDER BY rowid DESC;", (long long) from);
+
+	while ((line = (struct history_replay_line*) list_get_last(replay.lines)) != NULL)
+	{
+		if (plugin->hub.send_history_line(plugin, user, line->when, line->nick, line->cid, line->message, line->flags))
+			count++;
+		list_remove(replay.lines, line);
+		replay_line_free(line);
+	}
+	list_destroy(replay.lines);
+
+	plugin->hub.send_history_end(plugin, user, count,
+		since > 0 && (replay.withheld || since < history_floor(data)));
 }
 
 static void user_login(struct plugin_handle* plugin, struct plugin_user* user)
@@ -438,8 +550,8 @@ static int command_historycleanup(struct plugin_handle* plugin, struct plugin_us
 
 	rc = sql_execute(data, null_callback, NULL, "DELETE FROM chat_history;");
 
-	/* Everything before now is gone. */
-	sql_execute(data, null_callback, NULL, "UPDATE chat_history_meta SET value = %lld WHERE key = 'floor';", (long long) history_now(plugin));
+	/* Everything up to and including this second is gone. */
+	sql_execute(data, null_callback, NULL, "UPDATE chat_history_meta SET value = %lld WHERE key = 'floor';", (long long) history_now(plugin) + 1);
 
 	if (!rc)
 		cbuf_append_format(buf, "*** %s: Unable to clean chat history table.", cmd->prefix);
@@ -557,7 +669,14 @@ int plugin_register(struct plugin_handle* plugin, const char* config)
 
 	plugin->ptr = data;
 
-	create_tables(plugin);
+	sqlite3_busy_timeout(data->db, SQL_BUSY_TIMEOUT_STARTUP_MS);
+	if (!create_tables(plugin))
+	{
+		plugin->ptr = 0;
+		parse_config_failed(data, plugin, "Unable to create or upgrade the chat history database (is it locked, or read-only?)");
+		return -1;
+	}
+	sqlite3_busy_timeout(data->db, SQL_BUSY_TIMEOUT_MS);
 
 	data->command_history_handle = (struct plugin_command_handle*) hub_malloc(sizeof(struct plugin_command_handle));
 	PLUGIN_COMMAND_INITIALIZE(data->command_history_handle, plugin, "history", "?N", auth_cred_guest, &command_history, "Show chat message history.");

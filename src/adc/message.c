@@ -665,6 +665,27 @@ struct adc_message* adc_msg_construct(fourcc_t fourcc, size_t size)
 }
 
 
+/*
+ * Where the named arguments of a message may start: at the space before the
+ * first of them, or the end of the message.
+ *
+ * The first argument of a MSG is its text, which is whatever the user typed: one
+ * starting with "TS" or "HI" is not a timestamp or a history flag, and must be
+ * neither read nor removed as one.
+ */
+static int adc_msg_get_named_offset(struct adc_message* cmd)
+{
+	int offset = adc_msg_get_arg_offset(cmd);
+	const char* next;
+
+	if (offset < 0 || (size_t) offset + 1 >= cmd->length || strncmp(&cmd->cache[1], "MSG", 3))
+		return offset;
+
+	next = memchr(&cmd->cache[offset + 1], ' ', cmd->length - (offset + 1));
+	return next ? (int) (next - cmd->cache) : (int) cmd->length;
+}
+
+
 int adc_msg_remove_named_argument(struct adc_message* cmd, const char prefix_[2])
 {
 	char* start;
@@ -673,7 +694,7 @@ int adc_msg_remove_named_argument(struct adc_message* cmd, const char prefix_[2]
 	size_t endlen;
 	char prefix[4] = { ' ', prefix_[0], prefix_[1], '\0' };
 	int found = 0;
-	int arg_offset = adc_msg_get_arg_offset(cmd);
+	int arg_offset = adc_msg_get_named_offset(cmd);
 	size_t temp_len = 0;
 
 	if (arg_offset < 0 || (size_t) arg_offset >= cmd->length)
@@ -730,7 +751,7 @@ int adc_msg_has_named_argument(struct adc_message* cmd, const char prefix_[2])
 	int count = 0;
 	char* start;
 	char prefix[4] = { ' ', prefix_[0], prefix_[1], '\0' };
-	int arg_offset = adc_msg_get_arg_offset(cmd);
+	int arg_offset = adc_msg_get_named_offset(cmd);
 
 	ADC_MSG_ASSERT(cmd);
 
@@ -758,7 +779,7 @@ char* adc_msg_get_named_argument(struct adc_message* cmd, const char prefix_[2])
 	char* argument;
 	size_t length;
 	char prefix[4] = { ' ', prefix_[0], prefix_[1], '\0' };
-	int arg_offset = adc_msg_get_arg_offset(cmd);
+	int arg_offset = adc_msg_get_named_offset(cmd);
 
 	ADC_MSG_ASSERT(cmd);
 
@@ -836,6 +857,14 @@ int adc_msg_remove_timestamp(struct adc_message* cmd)
 		count += adc_msg_remove_named_argument(cmd, ADC_MSG_FLAG_TIMESTAMP);
 
 	return count;
+}
+
+
+int adc_msg_remove_history_flags(struct adc_message* cmd)
+{
+	return adc_msg_remove_named_argument(cmd, ADC_MSG_FLAG_HISTORY)
+		+ adc_msg_remove_named_argument(cmd, ADC_MSG_FLAG_NICK)
+		+ adc_msg_remove_named_argument(cmd, ADC_MSG_FLAG_CID);
 }
 
 

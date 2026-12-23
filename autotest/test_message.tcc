@@ -1205,3 +1205,59 @@ EXO_TEST(adc_message_timestamp_remove_none, {
 	adc_msg_free(msg);
 	return ok;
 });
+
+/* HIS0's replay flags are the hub's to say: taken out wherever they stand after
+   the text, and the text left alone whatever it starts with. */
+static int msg_history_flags(const char* line, const char* expected, int removed)
+{
+	struct adc_message* msg = adc_msg_create(line);
+	int ok = msg && adc_msg_remove_history_flags(msg) == removed
+		&& !strcmp(msg->cache, expected) && msg->length == strlen(expected);
+	adc_msg_free(msg);
+	return ok;
+}
+
+EXO_TEST(adc_message_history_flags_removed, {
+	return msg_history_flags("BMSG AAAB evil HI1 NIAdmin IDXYZ\n", "BMSG AAAB evil\n", 3)
+		&& msg_history_flags("BMSG AAAB evil HI1 ME1 HI1 NIAdmin TS5\n", "BMSG AAAB evil ME1 TS5\n", 3)
+		&& msg_history_flags("DMSG AAAB AAAC evil NIAdmin PMAAAB\n", "DMSG AAAB AAAC evil PMAAAB\n", 1)
+		&& msg_history_flags("FMSG AAAB +TCP4 evil HI1\n", "FMSG AAAB +TCP4 evil\n", 1);
+});
+
+EXO_TEST(adc_message_history_flags_keep_text, {
+	return msg_history_flags("BMSG AAAB HI\\sthere\n", "BMSG AAAB HI\\sthere\n", 0)
+		&& msg_history_flags("BMSG AAAB NICE HI1\n", "BMSG AAAB NICE\n", 1)
+		&& msg_history_flags("DMSG AAAB AAAC IDEA ME1\n", "DMSG AAAB AAAC IDEA ME1\n", 0);
+});
+
+/* The text of a MSG is not a flag, whatever it starts with. */
+EXO_TEST(adc_message_timestamp_keeps_text, {
+	struct adc_message* msg = adc_msg_create("BMSG AAAB TShirts\\sare\\sin TS1\n");
+	struct adc_message* one = adc_msg_create("BMSG AAAB TS\n");
+	int ok = msg && one
+		&& adc_msg_add_timestamp(msg, (time_t) 5) == 0
+		&& !strcmp(msg->cache, "BMSG AAAB TShirts\\sare\\sin TS5\n")
+		&& adc_msg_remove_timestamp(msg) == 1
+		&& !strcmp(msg->cache, "BMSG AAAB TShirts\\sare\\sin\n")
+		&& adc_msg_remove_timestamp(one) == 0
+		&& !strcmp(one->cache, "BMSG AAAB TS\n");
+	adc_msg_free(msg);
+	adc_msg_free(one);
+	return ok;
+});
+
+EXO_TEST(adc_message_text_is_not_a_flag, {
+	struct adc_message* msg = adc_msg_create("DMSG AAAB AAAC RT1 ME1\n");
+	struct adc_message* inf = adc_msg_create("BINF AAAB NIfoo\n");
+	char* me = adc_msg_get_named_argument(msg, "ME");
+	char* nick = adc_msg_get_named_argument(inf, "NI");
+	int ok = !adc_msg_has_named_argument(msg, "RT")
+		&& !adc_msg_get_named_argument(msg, "RT")
+		&& me && !strcmp(me, "1")
+		&& nick && !strcmp(nick, "foo"); /* others start with one */
+	hub_free(me);
+	hub_free(nick);
+	adc_msg_free(msg);
+	adc_msg_free(inf);
+	return ok;
+});

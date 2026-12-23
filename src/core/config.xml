@@ -460,8 +460,9 @@
 			</p>
 			<p>
 			The hub always uses its own clock: a <code>TS</code> sent by a client is
-			replaced, so a sender cannot forge the time other users see. Chat arriving
-			from a linked hub keeps the originating hub's timestamp.
+			replaced, so a sender cannot forge the time other users see. Public
+			chat arriving from a linked hub is stamped with this hub's time as well;
+			private messages keep the originating hub's timestamp.
 			</p>
 			<p>
 			Disable this to relay messages without a timestamp; the <code>TS</code> flag

@@ -89,6 +89,7 @@ enum plugin_flood_type
 /* The flags of on_user_chat_message: what a line of main chat was. */
 #define PLUGIN_CHAT_ACTION    0x01 /* a /me (ME1) */
 #define PLUGIN_CHAT_RICH_TEXT 0x02 /* rich text (RT1), as the hub allows it */
+#define PLUGIN_CHAT_LINKED    0x04 /* said on a linked hub, or another worker of this one, whose plugins were told of it too */
 
 struct auth_info
 {

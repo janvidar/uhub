@@ -350,6 +350,12 @@ it uses the LINF/LQUI roster path above. To prevent loops, a node never
 re-relays a broadcast whose source is a remote user: a broadcast that arrived
 over a link is delivered to local clients only. This is loop-safe for two hops.
 
+Public chat from a peer is stamped (TS) with the receiving hub's own time, since
+the clocks of two hubs differ, and goes into that hub's chat history as local
+chat does: a returning client is replayed what it missed from every node. What
+was said while a link was down never reached the node, and is not in its history.
+Between workers of one hub, which share a clock, the time is kept as it was.
+
 
 == State synchronisation (topic, bans) ==
 
@@ -375,7 +381,8 @@ is loop-free on a full mesh):
 
 State that is file-backed -- chat history and the user database when stored in
 SQLite -- is shared automatically among co-located workers because they read
-the same config and therefore the same files. Cross-machine nodes do not share
+the same config and therefore the same files; a line of chat is written once, by
+the worker it was said on. Cross-machine nodes do not share
 a filesystem; authentication for them is handled by the master-slave scheme
 below, and ban/topic state by the propagation above.
 

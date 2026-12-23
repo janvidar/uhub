@@ -2,6 +2,7 @@
 #include "util/list.h"
 #include "util/memory.h"
 #include "core/commands.h"
+#include "core/config.h"
 #include "core/hub.h"
 #include "core/plugincallback.h"
 #include "core/pluginloader.h"
@@ -217,5 +218,40 @@ EXO_TEST(plugin_command_del, {
 	pd_plugin_destroy(plugin);
 	command_shutdown(pd_hub.commands);
 	pd_hub.commands = NULL;
+	return ok;
+});
+
+/* HIS0 is offered only with a mod_chat_history that can replay: one built against
+   an older plugin API still loads, but never sends the IHIS a client waits for. */
+EXO_TEST(plugin_history_needs_api_10, {
+	static char filename[] = "/usr/lib/uhub/mod_chat_history.so";
+	struct hub_config config;
+	struct uhub_plugins plugins;
+	struct hub_info hub;
+	struct plugin_handle* handle = pd_plugin_create();
+	int ok;
+
+	if (!handle)
+		return 0;
+	memset(&config, 0, sizeof(config));
+	memset(&plugins, 0, sizeof(plugins));
+	memset(&hub, 0, sizeof(hub));
+	config.chat_timestamps = 1;
+	plugins.loaded = list_create();
+	hub.config = &config;
+	hub.plugins = &plugins;
+	handle->handle->filename = filename;
+	list_append(plugins.loaded, handle);
+
+	handle->plugin_api_version = 9;
+	ok = plugin_is_loaded(&hub, "mod_chat_history") && !hub_history_is_available(&hub);
+	handle->plugin_api_version = 10;
+	ok = ok && hub_history_is_available(&hub);
+	config.chat_timestamps = 0;
+	ok = ok && !hub_history_is_available(&hub);
+
+	list_remove(plugins.loaded, handle);
+	list_destroy(plugins.loaded);
+	pd_plugin_destroy(handle);
 	return ok;
 });

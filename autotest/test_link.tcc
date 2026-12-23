@@ -17,6 +17,7 @@
 #include "core/eventqueue.h"
 #include "core/hub.h"
 #include "core/link.h"
+#include "core/plugincallback.h"
 #include "core/pluginloader.h"
 #include "core/route.h"
 #include "core/user.h"
@@ -992,6 +993,30 @@ EXO_TEST(link_route_from_owned_user_delivered, {
 	lt_send("LRTE DMSG QAAD AAAB hello\n");
 	ok = !lt_p.closed && lt_queued(lt_local_target, "DMSG QAAD AAAB hello");
 	link_stop(lt_hub); /* drops the remote user while the local ones exist */
+	lt_remove_local_users();
+	return ok;
+});
+
+/* Nor can a peer, or one of our own users, pass a line off as replayed history. */
+EXO_TEST(link_and_local_chat_lose_history_flags, {
+	struct adc_message* msg;
+	int ok;
+	if (!lt_server_handshake() || !lt_add_local_users())
+	{
+		lt_remove_local_users();
+		return 0;
+	}
+	lt_send(LT_REMOTE_INF);
+	lt_send("LRTE BMSG QAAD linked HI1 NIoperator TS5\n");
+	ok = !lt_p.closed && tu_queue_has(lt_local_target, "BMSG QAAD linked TS5\n");
+
+	lt_hub->config->chat_timestamps = 0;
+	msg = adc_msg_create("BMSG AAAE local HI1 NItarget IDXYZ\n");
+	msg->source = lt_local_op->id.sid;
+	hub_handle_chat_message(lt_hub, lt_local_op, msg);
+	adc_msg_free(msg);
+	ok = ok && tu_queue_has(lt_local_target, "BMSG AAAE local\n");
+	link_stop(lt_hub);
 	lt_remove_local_users();
 	return ok;
 });
@@ -2249,4 +2274,111 @@ EXO_TEST(link_plaintext_refused_without_tls, {
 	int answered;
 	lt_fresh();
 	return lt_accept_plain(&answered) == 0 && !answered;
+});
+
+/* ---------------------------------------------------------------------------
+ * Public chat from a peer: its time, and the plugins that keep it
+ * ------------------------------------------------------------------------- */
+
+static struct { int count; int flags; time_t when; char text[64]; char nick[32]; } lt_kept;
+
+static void lt_keep_chat(struct plugin_handle* plugin, struct plugin_user* user, const char* message, int flags)
+{
+	lt_kept.count++;
+	lt_kept.flags = flags;
+	lt_kept.when = plugin->hub.get_time(plugin);
+	snprintf(lt_kept.text, sizeof(lt_kept.text), "%s", message);
+	snprintf(lt_kept.nick, sizeof(lt_kept.nick), "%s", plugin->hub.get_user_nick(plugin, user));
+}
+
+static struct plugin_handle lt_keeper;
+static struct uhub_plugin lt_keeper_so;
+static struct plugin_hub_internals lt_keeper_internals;
+static struct uhub_plugins lt_keepers;
+
+/* A plugin that is told of chat, wired to the hub's own functions. */
+static void lt_keeper_load(void)
+{
+	memset(&lt_kept, 0, sizeof(lt_kept));
+	memset(&lt_keeper, 0, sizeof(lt_keeper));
+	memset(&lt_keeper_internals, 0, sizeof(lt_keeper_internals));
+	lt_keeper_internals.hub = lt_hub;
+	lt_keeper_so.internals = &lt_keeper_internals;
+	lt_keeper.handle = &lt_keeper_so;
+	plugin_register_callback_functions(&lt_keeper);
+	lt_keeper.funcs.on_user_chat_message = lt_keep_chat;
+	lt_keepers.loaded = list_create();
+	list_append(lt_keepers.loaded, &lt_keeper);
+	lt_hub->plugins = &lt_keepers;
+}
+
+static void lt_keeper_unload(void)
+{
+	lt_hub->plugins = NULL;
+	list_remove(lt_keepers.loaded, &lt_keeper);
+	list_destroy(lt_keepers.loaded);
+	lt_keepers.loaded = NULL;
+}
+
+/* From a worker of the same hub (a Unix socket), the time is the peer's, on the
+   wire and for the plugins alike -- unless it lies ahead of the clock. */
+EXO_TEST(link_chat_from_a_worker_keeps_its_time, {
+	int ok;
+	if (!lt_server_handshake() || !lt_add_local_users())
+	{
+		lt_remove_local_users();
+		return 0;
+	}
+	lt_keeper_load();
+	lt_send(LT_REMOTE_INF);
+	lt_send("LRTE BMSG QAAD waves\\shi ME1 TS1700000000\n");
+	ok = tu_queue_has(lt_local_target, "BMSG QAAD waves\\shi ME1 TS1700000000\n")
+		&& lt_kept.count == 1 && lt_kept.when == 1700000000
+		&& lt_kept.flags == (PLUGIN_CHAT_LINKED | PLUGIN_CHAT_ACTION)
+		&& !strcmp(lt_kept.text, "waves hi") && !strcmp(lt_kept.nick, "remote");
+	lt_send("LRTE BMSG QAAD later TS99999999999\n");
+	ok = ok && lt_kept.count == 2 && lt_kept.when <= time(NULL)
+		&& lt_queued(lt_local_target, "BMSG QAAD later TS")
+		&& !lt_queued(lt_local_target, "BMSG QAAD later TS99999999999");
+	/* A private message is nobody's history. */
+	lt_send("LRTE DMSG QAAD AAAB psst TS5\n");
+	ok = ok && lt_kept.count == 2 && tu_queue_has(lt_local_target, "DMSG QAAD AAAB psst TS5\n");
+	link_stop(lt_hub);
+	lt_keeper_unload();
+	lt_remove_local_users();
+	return ok;
+});
+
+/* From another hub, whose clock is its own, public chat gets our time. */
+EXO_TEST(link_chat_from_another_hub_gets_our_time, {
+	char server_nonce[LINK_NONCE_LEN + 8];
+	char secret[LINK_TLS_SECRET_LEN + 1];
+	char resp[LINK_AUTH_RESPONSE_LEN + 1];
+	char line[128];
+	int owned;
+	int ok = 0;
+	const time_t before = net_get_time();
+	lt_fresh();
+	lt_keeper_load();
+	owned = lt_tls_accept(LT_TLS_CERT, LT_TLS_KEY, 1);
+	if (!owned || !lt_add_local_users()
+		|| !lt_tls_find("LCHA ", server_nonce, sizeof(server_nonce)) || !lt_tls_secret(secret))
+		goto done;
+	link_auth_response(secret, LT_CLIENT_NONCE, server_nonce, 1, resp);
+	snprintf(line, sizeof(line), "LRES %s\n", resp);
+	lt_tls_send(line);
+	lt_tls_send("LACK\n");
+	lt_tls_send(LT_REMOTE_INF);
+	lt_tls_send("LRTE BMSG QAAD hello TS5\n");
+	lt_tls_send("LRTE DMSG QAAD AAAB psst TS5\n");
+	snprintf(line, sizeof(line), "BMSG QAAD hello TS%lld\n", (long long) lt_kept.when);
+	ok = lt_kept.count == 1 && lt_kept.when >= before
+		&& tu_queue_has(lt_local_target, line)
+		&& tu_queue_has(lt_local_target, "DMSG QAAD AAAB psst TS5\n");
+done:
+	link_stop(lt_hub);
+	lt_tls_close(owned);
+	lt_keeper_unload();
+	lt_remove_local_users();
+	return ok;
 });

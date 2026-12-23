@@ -161,6 +161,7 @@ struct hub_info
 
 	struct command_base* commands;       /* Hub command handler */
 	struct uhub_plugins* plugins;        /* Plug-ins loaded for this hub instance. */
+	time_t chat_line_time;               /* While plugins are told of a line of main chat: the time it was relayed with. Otherwise 0. */
 
 	uint8_t hub_secret[TIGERSIZE];      /* Hub session secret, used for HBRI, but also password authentication. */
 
@@ -204,6 +205,16 @@ extern int hub_handle_password(struct hub_info* hub, struct hub_user* u, struct 
  * @return 0 on success, -1 on error.
  */
 extern int hub_handle_chat_message(struct hub_info* hub, struct hub_user* u, struct adc_message* cmd);
+
+/**
+ * Tell the plugins of a line of main chat that is being relayed.
+ *
+ * @param message the text, unescaped.
+ * @param when the time it is relayed with (TS).
+ * @param flags PLUGIN_CHAT_LINKED for a line from a linked hub, or 0; the flags
+ *        the message itself carries are added.
+ */
+extern void hub_log_chat_line(struct hub_info* hub, struct hub_user* u, struct adc_message* cmd, const char* message, time_t when, int flags);
 
 /**
  * Decide if a chat message should be handed to the hub's command parser.

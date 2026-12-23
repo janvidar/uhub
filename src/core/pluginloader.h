@@ -75,4 +75,7 @@ extern struct hub_info* plugin_get_hub(struct plugin_handle*);
  * (extension-insensitive, e.g. "mod_ucmd") is currently loaded. */
 extern int plugin_is_loaded(struct hub_info* hub, const char* soname);
 
+/* The same, for a plugin built against plugin API `min_api` or newer. */
+extern int plugin_is_loaded_api(struct hub_info* hub, const char* soname, size_t min_api);
+
 #endif /* HAVE_UHUB_PLUGIN_LOADER_H */

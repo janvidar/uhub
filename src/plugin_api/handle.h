@@ -95,7 +95,7 @@ struct plugin_funcs
 	on_user_logout_t        on_user_logout;      /* A user has logged out of the hub (was previously logged in) */
 /* ! */	on_user_nick_change_t   on_user_nick_change; /* A user has changed nickname */
 	on_user_update_error_t  on_user_update_error;/* A user has failed to update - nickname, etc. */
-	on_user_chat_msg_t      on_user_chat_message;/* A user has sent a public chat message */
+	on_user_chat_msg_t      on_user_chat_message;/* A user, here or on a linked hub (PLUGIN_CHAT_LINKED), has sent a public chat message */
 
 	// Log hub events
 /* ! */	on_hub_started_t        on_hub_started;      /* Triggered just after plugins are loaded and the hub is started. */
@@ -240,14 +240,17 @@ typedef void  (*hfunc_set_hub_description)(struct plugin_handle*, const char*);
  *  - send_history_end: the IHIS that must end every replay, once per login,
  *    even when there was nothing to send. 'gap' says the history kept did not
  *    reach back to the time the user named.
- *  - get_time: the hub's clock, as it stamps chat (TS) -- the time a line seen
- *    in on_user_chat_message was relayed with.
+ *  - get_time: the hub's clock, as it stamps chat (TS) -- called
+ *    from on_user_chat_message, the time that line was relayed with.
+ *  - get_history_space: the bytes of history that may be queued to the user now
+ *    without risking its connection to the send queue limit.
  */
 typedef int (*hfunc_user_supports_history)(struct plugin_handle*, struct plugin_user* user);
 typedef time_t (*hfunc_get_user_history_since)(struct plugin_handle*, struct plugin_user* user);
 typedef int (*hfunc_send_history_line)(struct plugin_handle*, struct plugin_user* user, time_t when, const char* nick, const char* cid, const char* message, int flags);
 typedef int (*hfunc_send_history_end)(struct plugin_handle*, struct plugin_user* user, size_t count, int gap);
 typedef time_t (*hfunc_get_time)(struct plugin_handle*);
+typedef size_t (*hfunc_get_history_space)(struct plugin_handle*, struct plugin_user* user);
 
 /**
  * These are functions created and initialized by the hub and which can be used
@@ -296,6 +299,7 @@ struct plugin_hub_funcs
 	hfunc_send_history_line send_history_line;
 	hfunc_send_history_end send_history_end;
 	hfunc_get_time get_time;
+	hfunc_get_history_space get_history_space;
 };
 
 struct plugin_handle

@@ -221,6 +221,16 @@ extern int adc_msg_add_timestamp(struct adc_message* cmd, time_t timestamp);
 extern int adc_msg_remove_timestamp(struct adc_message* cmd);
 
 /**
+ * Remove the flags that mark a MSG as replayed from history (HIS0: "HI", "NI"
+ * and "ID"). Only the hub says those, so they are taken out of any message a
+ * client or a linked hub sends. The text itself is never touched, even where it
+ * starts with the same letters.
+ *
+ * @return the number of named arguments removed.
+ */
+extern int adc_msg_remove_history_flags(struct adc_message* cmd);
+
+/**
  * Append an argument
  *
  * @arg string must be escaped (see adc_msg_escape).

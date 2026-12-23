@@ -514,6 +514,29 @@ int hub_chat_message_is_command(struct hub_info* hub, struct hub_user* u, struct
 	return 1;
 }
 
+/* Whether a flag of a chat message is set, i.e. "1". */
+static int chat_flag_is_set(struct adc_message* cmd, const char prefix[2])
+{
+	char* value = adc_msg_get_named_argument(cmd, prefix);
+	int set = value && !strcmp(value, "1");
+	hub_free(value);
+	return set;
+}
+
+void hub_log_chat_line(struct hub_info* hub, struct hub_user* u, struct adc_message* cmd, const char* message, time_t when, int flags)
+{
+	/* What the line was, for whatever keeps it: a /me, and rich text as far as
+	   anyone on this hub is shown it as such. */
+	if (chat_flag_is_set(cmd, ADC_MSG_FLAG_ACTION))
+		flags |= PLUGIN_CHAT_ACTION;
+	if (hub->config->chat_rich_text && chat_flag_is_set(cmd, ADC_MSG_FLAG_RICH_TEXT))
+		flags |= PLUGIN_CHAT_RICH_TEXT;
+
+	hub->chat_line_time = when;
+	plugin_log_chat_message(hub, u, message, flags);
+	hub->chat_line_time = 0;
+}
+
 int hub_handle_chat_message(struct hub_info* hub, struct hub_user* u, struct adc_message* cmd)
 {
 	char* message = adc_msg_get_argument(cmd, 0);
@@ -610,26 +633,13 @@ int hub_handle_chat_message(struct hub_info* hub, struct hub_user* u, struct adc
 		else
 			adc_msg_remove_timestamp(cmd);
 
+		/* Nor does the sender get to pass a line off as replayed history, said
+		   by someone else. */
+		adc_msg_remove_history_flags(cmd);
+
 		if (broadcast)
 		{
-			/* What the line was, for whatever keeps it: a /me, and rich text as
-			   far as anyone on this hub is shown it as such. */
-			int flags = 0;
-			if (adc_msg_has_named_argument(cmd, ADC_MSG_FLAG_ACTION))
-			{
-				char* me = adc_msg_get_named_argument(cmd, ADC_MSG_FLAG_ACTION);
-				if (me && !strcmp(me, "1"))
-					flags |= PLUGIN_CHAT_ACTION;
-				hub_free(me);
-			}
-			if (hub->config->chat_rich_text && adc_msg_has_named_argument(cmd, ADC_MSG_FLAG_RICH_TEXT))
-			{
-				char* rt = adc_msg_get_named_argument(cmd, ADC_MSG_FLAG_RICH_TEXT);
-				if (rt && !strcmp(rt, "1"))
-					flags |= PLUGIN_CHAT_RICH_TEXT;
-				hub_free(rt);
-			}
-			plugin_log_chat_message(hub, u, message_decoded, flags);
+			hub_log_chat_line(hub, u, cmd, message_decoded, net_get_time(), 0);
 			hub->metrics.chat_messages++;
 		}
 		else if (private_msg)
@@ -646,8 +656,10 @@ int hub_handle_chat_message(struct hub_info* hub, struct hub_user* u, struct adc
 int hub_history_is_available(struct hub_info* hub)
 {
 	/* HIS0 asks for every line of main chat to carry the hub's TS, which is what
-	   a returning client names back in HT; and something has to keep the lines. */
-	return hub->config->chat_timestamps && plugin_is_loaded(hub, "mod_chat_history");
+	   a returning client names back in HT; and something has to keep the lines
+	   and replay them, which a mod_chat_history from before plugin API 10 loads
+	   without being able to do. */
+	return hub->config->chat_timestamps && plugin_is_loaded_api(hub, "mod_chat_history", 10);
 }
 
 void hub_send_support(struct hub_info* hub, struct hub_user* u)

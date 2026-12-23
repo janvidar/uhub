@@ -572,7 +572,7 @@ struct hub_info* plugin_get_hub(struct plugin_handle* plugin)
 	return data ? data->hub : NULL;
 }
 
-int plugin_is_loaded(struct hub_info* hub, const char* soname)
+int plugin_is_loaded_api(struct hub_info* hub, const char* soname, size_t min_api)
 {
 	struct plugin_handle* plugin;
 	size_t len = strlen(soname);
@@ -596,9 +596,15 @@ int plugin_is_loaded(struct hub_info* hub, const char* soname)
 				base = p + 1;
 
 		/* Match the soname, ignoring any ".so"/".dll" extension. */
-		if (strncmp(base, soname, len) == 0 && (base[len] == '\0' || base[len] == '.'))
+		if (strncmp(base, soname, len) == 0 && (base[len] == '\0' || base[len] == '.')
+			&& plugin->plugin_api_version >= min_api)
 			return 1;
 	});
 	return 0;
+}
+
+int plugin_is_loaded(struct hub_info* hub, const char* soname)
+{
+	return plugin_is_loaded_api(hub, soname, 0);
 }
 

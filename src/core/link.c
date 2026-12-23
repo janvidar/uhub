@@ -1957,29 +1957,94 @@ void link_relay_broadcast(struct hub_info* hub, struct adc_message* msg)
 	});
 }
 
-/* Chat forwarded by a peer keeps the origin hub's timestamp -- that is the time
-   the message was actually said. Only a peer that does not stamp its messages
-   (an older hub) gets a local timestamp, so clients on this side always see a
-   TS. With chat_timestamps off the flag is stripped instead, so a peer cannot
-   put timestamps on a hub that does not want them. Non-chat traffic (searches,
-   connect requests) is left alone. */
-static void link_stamp_message(struct hub_info* hub, struct adc_message* msg)
+/* The time a peer stamped a message with, or 0 if it has none that this hub's
+   clock has reached. */
+static time_t link_message_time(struct adc_message* msg)
 {
+	char* value = adc_msg_get_named_argument(msg, ADC_MSG_FLAG_TIMESTAMP);
+	unsigned long long at = 0;
+
+	if (value && *value && strlen(value) <= 19 && strspn(value, "0123456789") == strlen(value))
+		at = strtoull(value, NULL, 10);
+	hub_free(value);
+	return at <= (unsigned long long) net_get_time() ? (time_t) at : 0;
+}
+
+/*
+ * Stamp chat forwarded by a peer, and return the time it is relayed with.
+ *
+ * Public chat gets this hub's time: a returning client names the newest time it
+ * was sent to be replayed what it missed (HIS0), and the clocks of two hubs
+ * differ. Over a Unix socket the peer is a worker of the same hub, on the same
+ * clock and possibly writing the same history, so its time is kept -- as it is
+ * for private messages, which are not replayed, and where it is when the message
+ * was actually said. A message without one (an older hub) gets a local one.
+ *
+ * With chat_timestamps off the flag is stripped instead, so a peer cannot put
+ * timestamps on a hub that does not want them. Non-chat traffic (searches,
+ * connect requests) is left alone.
+ */
+static time_t link_stamp_message(struct hub_link* link, struct adc_message* msg)
+{
+	struct hub_info* hub = link->hub;
+	time_t when = net_get_time();
+	int is_public = 0;
+
 	switch (msg->cmd)
 	{
 		case ADC_CMD_BMSG:
+		case ADC_CMD_FMSG:
+			is_public = 1;
+			break;
+
 		case ADC_CMD_DMSG:
 		case ADC_CMD_EMSG:
-		case ADC_CMD_FMSG:
-			if (!hub->config->chat_timestamps)
-				adc_msg_remove_timestamp(msg);
-			else if (!adc_msg_has_named_argument(msg, ADC_MSG_FLAG_TIMESTAMP))
-				adc_msg_add_timestamp(msg, net_get_time());
 			break;
 
 		default:
-			break;
+			return when;
 	}
+
+	if (!hub->config->chat_timestamps)
+	{
+		adc_msg_remove_timestamp(msg);
+	}
+	else if (is_public)
+	{
+		if (!net_con_is_ssl(link->connection))
+		{
+			time_t said = link_message_time(msg);
+			if (said)
+				when = said;
+		}
+		adc_msg_add_timestamp(msg, when);
+	}
+	else if (!adc_msg_has_named_argument(msg, ADC_MSG_FLAG_TIMESTAMP))
+	{
+		adc_msg_add_timestamp(msg, when);
+	}
+
+	/* Only this hub replays history to its users (HIS0). */
+	adc_msg_remove_history_flags(msg);
+	return when;
+}
+
+/* Tell the plugins of main chat said on a peer, as they are of our own users',
+   so that the chat history has all that users here are shown. */
+static void link_log_chat(struct hub_info* hub, struct hub_user* sender, struct adc_message* msg, time_t when)
+{
+	char* message;
+	char* decoded;
+
+	if (msg->cmd != ADC_CMD_BMSG)
+		return;
+
+	message = adc_msg_get_argument(msg, 0);
+	decoded = message ? adc_msg_unescape(message) : NULL;
+	if (decoded)
+		hub_log_chat_line(hub, sender, msg, decoded, when, PLUGIN_CHAT_LINKED);
+	hub_free(decoded);
+	hub_free(message);
 }
 
 /* Whether a peer may route this message for one of its users: what a uhub
@@ -2055,7 +2120,8 @@ static void link_handle_route(struct hub_link* link, const char* adcstr)
 	}
 	else if (sender)
 	{
-		link_stamp_message(link->hub, msg);
+		const time_t when = link_stamp_message(link, msg);
+		link_log_chat(link->hub, sender, msg, when);
 		LOG_DEBUG("link: delivering routed message from sid %s (via %s)",
 			sid_to_string(msg->source), link->peer_desc);
 		route_message(link->hub, sender, msg);

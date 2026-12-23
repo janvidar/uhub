@@ -70,10 +70,16 @@ New features:
   it last heard from the hub, and is sent only what it missed, a line per
   message with who said it, /me and rich text kept, then IHIS -- with GP1
   when the history no longer reaches back that far. mod_welcome leaves out a
-  motd it has already seen (again=N days, default 7). Offered only to clients
+  motd seen since the hub loaded it (again=N days, default 7). Offered only to clients
   that ask, with mod_chat_history loaded and chat_timestamps on; everyone
   else is greeted as before. mod_chat_history's database gains columns, added
-  in place.
+  in place; if that fails (the database is locked, say) the plugin does not
+  load. A replay is kept to what fits the client's send queue, newest lines
+  first, and history_connect=0 turns it off. The flags that mark a replayed
+  line (HI, NI, ID) are removed from chat sent by clients and linked hubs.
+- mod_chat_history also keeps public chat from linked hubs, which is now relayed
+  with the receiving hub's time instead of the originating hub's.
+  on_user_chat_message is called for it, with PLUGIN_CHAT_LINKED set.
 - uhub-seeder, a separate daemon that keeps content posted in chat available
   after its poster leaves: it logs in as a registered bot, fetches what chat
   magnets point to, verifies it against the TTH and answers searches for it
