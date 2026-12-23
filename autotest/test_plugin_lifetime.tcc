@@ -1,4 +1,5 @@
 #include "system.h"
+#include <sys/stat.h>
 #include "util/list.h"
 #include "util/memory.h"
 #include "core/commands.h"
@@ -20,6 +21,30 @@
  * or one that has quit and awaits destruction, is not either, and the data a
  * plugin left on it must still be released when the plugin is unloaded.
  */
+
+/* The default auth plugin may only be skipped when it has no database: one that
+   is there but cannot be reached counts as there. */
+EXO_TEST(plugin_data_exists_only_missing_is_missing, {
+	const char* dir = "test_plugin_data";
+	const char* file = "test_plugin_data/users.db";
+	FILE* f;
+	int ok;
+	mkdir(dir, 0700);
+	remove(file);
+	ok = !plugin_data_exists(file) && !plugin_data_exists("test_plugin_data/none/users.db");
+	f = fopen(file, "w");
+	if (f)
+		fclose(f);
+	ok = ok && f && plugin_data_exists(file) && !plugin_data_exists("test_plugin_data/users.db/x");
+	chmod(file, 0);
+	ok = ok && plugin_data_exists(file);
+	chmod(dir, 0);
+	ok = ok && plugin_data_exists(file);
+	chmod(dir, 0700);
+	remove(file);
+	rmdir(dir);
+	return ok;
+});
 
 static struct hub_info pd_hub;
 static int pd_cleanups;

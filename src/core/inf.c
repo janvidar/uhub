@@ -936,8 +936,11 @@ static int set_credentials(struct hub_info* hub, struct hub_user* user, struct a
 		   credential means the account is registered and must prove a password
 		   (verified via the master in hub_handle_password); "none" means the
 		   master refused the nick. With no master reachable the query was never
-		   sent, and the user logs in as a guest. */
-		user->credentials = user->auth_proxy_resolved ? user->auth_proxy_cred : auth_cred_guest;
+		   sent, and nobody can say whether the nick is registered: refuse, or
+		   a guest could use it without its password. */
+		if (!user->auth_proxy_resolved)
+			return status_msg_auth_unavailable;
+		user->credentials = user->auth_proxy_cred;
 		if (user->credentials == auth_cred_none)
 			return status_msg_hub_registered_users_only;
 		ret = (user->credentials > auth_cred_guest) ? 1 : 0;
@@ -1286,7 +1289,7 @@ int hub_handle_info(struct hub_info* hub, struct hub_user* user, const struct ad
 		 * master whether this nick is registered before deciding to challenge.
 		 * Pause the login (holding the BINF) until the master replies (LACR),
 		 * at which point hub_auth_proxy_resolve() resumes it. If there is no
-		 * master link, fall through and log in locally (as a guest).
+		 * master link, fall through: the login checks refuse the login.
 		 */
 		if (hub->config->auth_proxy && !user->auth_proxy_resolved)
 		{

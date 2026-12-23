@@ -380,8 +380,6 @@ int bbs_initialize(struct hub_config* config, struct bbs_handle** out)
 		return -1;
 	}
 
-	/* Reads the whole file in one go, capped at MAX_RECV_BUF -- the same limit
-	   file_acl has lived with. A boards file is a handful of lines. */
 	if (file_read_lines(config->file_bbs_boards, handle, &bbs_parse_file_line) < 0)
 	{
 		bbs_shutdown(handle);

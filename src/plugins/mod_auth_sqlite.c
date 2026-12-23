@@ -56,6 +56,7 @@ static struct sql_data *parse_config(const char *line, struct plugin_handle *plu
         if (strcmp(cfg_settings_get_key(setting), "file") == 0) {
             if (!data->db) {
                 if (sqlite3_open(cfg_settings_get_value(setting), &data->db)) {
+                    sqlite3_close(data->db);
                     cfg_tokens_free(tokens);
                     cfg_settings_free(setting);
                     hub_free(data);
@@ -157,18 +158,21 @@ static struct sql_data *parse_config(const char *line, struct plugin_handle *plu
     return data;
 }
 
-/* Whether the users table exists. A fresh install has none until uhub-passwd
-   creates it (it may do so while the hub runs), and that is "no accounts",
-   not a failed lookup. */
+/* Whether the users table exists: 1, 0, or -1 if that cannot be told. A fresh
+   install has none until uhub-passwd creates it (it may do so while the hub
+   runs), and that is "no accounts", not a failed lookup -- which a locked or
+   damaged database is. */
 static int have_users_table(sqlite3* db) {
     sqlite3_stmt* stmt = 0;
-    int have = 0;
+    int rc;
     if (sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users';",
-            -1, &stmt, NULL) == SQLITE_OK) {
-        have = (sqlite3_step(stmt) == SQLITE_ROW);
-        sqlite3_finalize(stmt);
-    }
-    return have;
+            -1, &stmt, NULL) != SQLITE_OK)
+        return -1;
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc == SQLITE_ROW)
+        return 1;
+    return rc == SQLITE_DONE ? 0 : -1;
 }
 
 static plugin_st get_user(struct plugin_handle *plugin, const char *nickname, struct auth_info *data) {
@@ -189,7 +193,7 @@ static plugin_st get_user(struct plugin_handle *plugin, const char *nickname, st
        password, whenever the database is locked or broken. */
     rc = sqlite3_prepare_v2(sql->db, "SELECT nickname, password, credentials FROM users WHERE nickname=? COLLATE NOCASE;", -1, &stmt, NULL);
     if (rc != SQLITE_OK) {
-        if (!have_users_table(sql->db))
+        if (have_users_table(sql->db) == 0)
             return sql->exclusive ? st_deny : st_default;
         fprintf(stderr, "mod_auth_sqlite: account lookup failed: %s\n", sqlite3_errmsg(sql->db));
         return st_deny;

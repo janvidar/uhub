@@ -142,7 +142,8 @@ if [ $1 -gt 1 ] ; then
 fi
 if [ $1 -eq 1 ] ; then
     echo "uhub: no operator account exists yet. Create one with:"
-    echo "    uhub-passwd %{_localstatedir}/lib/uhub/users.db add <nick> <password> admin"
+    echo "    sudo -u uhub uhub-passwd %{_localstatedir}/lib/uhub/users.db create"
+    echo "    sudo -u uhub uhub-passwd %{_localstatedir}/lib/uhub/users.db add <nick> <password> admin"
     echo "See %{_docdir}/%{name}/getstarted.txt"
 fi
 

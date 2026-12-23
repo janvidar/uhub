@@ -260,6 +260,12 @@ int hub_handle_message(struct hub_info* hub, struct hub_user* u, const char* lin
 				break;
 
 			case ADC_CMD_DRCM:
+			case ADC_CMD_ERCM:
+				if (!user_is_logged_in(u))
+				{
+					ret = -1;
+					break;
+				}
 				cmd->priority = -1;
 				if (plugin_handle_revconnect(hub, u, uman_get_user_by_sid(hub->users, cmd->target)) == st_deny)
 					break;
@@ -268,6 +274,12 @@ int hub_handle_message(struct hub_info* hub, struct hub_user* u, const char* lin
 				ROUTE_MSG;
 
 			case ADC_CMD_DCTM:
+			case ADC_CMD_ECTM:
+				if (!user_is_logged_in(u))
+				{
+					ret = -1;
+					break;
+				}
 				cmd->priority = -1;
 				if (plugin_handle_connect(hub, u, uman_get_user_by_sid(hub->users, cmd->target)) == st_deny)
 					break;
@@ -276,13 +288,36 @@ int hub_handle_message(struct hub_info* hub, struct hub_user* u, const char* lin
 				ROUTE_MSG;
 
 			case ADC_CMD_DNAT:
+			case ADC_CMD_ENAT:
 			case ADC_CMD_DRNT:
+			case ADC_CMD_ERNT:
 				/* NATT (NAT traversal): relayed verbatim between the two peers,
 				   like DCTM/DRCM. The hub only passes these through; the hole-
-				   punching is entirely client-driven. */
+				   punching is entirely client-driven. Like a CTM, each asks the
+				   recipient to connect to a port the sender names, so plugins
+				   get the same say. */
+				if (!user_is_logged_in(u))
+				{
+					ret = -1;
+					break;
+				}
 				cmd->priority = -1;
 				CHECK_FLOOD(connect, 1);
+				if (plugin_handle_connect(hub, u, uman_get_user_by_sid(hub->users, cmd->target)) == st_deny)
+					break;
 				ROUTE_MSG;
+
+			case ADC_CMD_BCTM:
+			case ADC_CMD_FCTM:
+			case ADC_CMD_BRCM:
+			case ADC_CMD_FRCM:
+			case ADC_CMD_BNAT:
+			case ADC_CMD_FNAT:
+			case ADC_CMD_BRNT:
+			case ADC_CMD_FRNT:
+				/* Connection setup is between two users. */
+				CHECK_FLOOD(extras, 1);
+				break;
 
 			case ADC_CMD_BCMD:
 			case ADC_CMD_DCMD:
@@ -293,7 +328,11 @@ int hub_handle_message(struct hub_info* hub, struct hub_user* u, const char* lin
 				break;
 
 			default:
+				/* Extensions the hub does not know are relayed, but not what
+				   only a hub may say. */
 				CHECK_FLOOD(extras, 1);
+				if (!route_user_may_send(cmd))
+					break;
 				ROUTE_MSG;
 		}
 		adc_msg_free(cmd);
@@ -565,7 +604,9 @@ int hub_handle_chat_message(struct hub_info* hub, struct hub_user* u, struct adc
 		return 0;
 	}
 
-	broadcast = (cmd->cache[0] == 'B');
+	/* Feature-cast chat is main chat shown to some of the users: the same
+	   commands, mute, plugin policy and logging apply. */
+	broadcast = (cmd->cache[0] == 'B' || cmd->cache[0] == 'F');
 	private_msg = (cmd->cache[0] == 'D' || cmd->cache[0] == 'E');
 	command = hub_chat_message_is_command(hub, u, cmd, message);
 
@@ -579,7 +620,7 @@ int hub_handle_chat_message(struct hub_info* hub, struct hub_user* u, struct adc
 		{
 			relay = 1;
 			offset = adc_msg_get_arg_offset(cmd);
-			memmove(cmd->cache+offset+1, cmd->cache+offset+2, cmd->length - offset);
+			memmove(cmd->cache+offset+1, cmd->cache+offset+2, cmd->length - offset - 1);
 			cmd->length--;
 		}
 		else
@@ -1864,6 +1905,7 @@ void hub_send_status(struct hub_info* hub, struct hub_user* user, enum status_me
 		STATUS(ADC_STATUS_INVALID_PASSWORD, msg_auth_invalid_password, 0, 0, 0);
 		STATUS(ADC_STATUS_LOGIN_GENERIC, msg_auth_user_not_found, 0, 0, 0);
 		STATUS(ADC_STATUS_DISCONNECT_GENERIC, msg_error_no_memory, 0, 0, 0);
+		STATUS(ADC_STATUS_LOGIN_GENERIC, msg_auth_unavailable, 0, RECONNECT_TIME_AUTH_UNAVAILABLE, 0);
 		STATUS(ADC_STATUS_INF_FIELD_BAD, msg_user_share_size_low,   "FB" ADC_INF_FLAG_SHARED_SIZE, 0, 1);
 		STATUS(ADC_STATUS_INF_FIELD_BAD, msg_user_share_size_high,  "FB" ADC_INF_FLAG_SHARED_SIZE, 0, 1);
 		STATUS(ADC_STATUS_INF_FIELD_BAD, msg_user_slots_low,        "FB" ADC_INF_FLAG_UPLOAD_SLOTS, 0, 1);
@@ -1992,6 +2034,7 @@ const char* hub_get_status_message(struct hub_info* hub, enum status_message msg
 		STATUS(msg_auth_invalid_password);
 		STATUS(msg_auth_user_not_found);
 		STATUS(msg_error_no_memory);
+		STATUS(msg_auth_unavailable);
 		STATUS(msg_user_share_size_low);
 		STATUS(msg_user_share_size_high);
 		STATUS(msg_user_slots_low);
@@ -2035,6 +2078,7 @@ const char* hub_get_status_message_log(struct hub_info* hub, enum status_message
 		STATUS(msg_auth_invalid_password);
 		STATUS(msg_auth_user_not_found);
 		STATUS(msg_error_no_memory);
+		STATUS(msg_auth_unavailable);
 		STATUS(msg_user_share_size_low);
 		STATUS(msg_user_share_size_high);
 		STATUS(msg_user_slots_low);

@@ -252,8 +252,9 @@
 			passwords never leave the master.
 			</p>
 			<p>
-			Leave disabled on the master (the hub that loads the auth plugin with the accounts). Guests are
-			unaffected and log in locally.
+			Leave disabled on the master (the hub that loads the auth plugin with the accounts). Guests need
+			no account, but only the master can tell that a nick is not registered: while there is no link to
+			it, every login is refused, and clients are told to try again in a minute.
 			</p>
 		]]></description>
 		<since>0.7.0</since>
@@ -1286,6 +1287,11 @@
 	<option name="msg_error_no_memory" type="message" default="No memory">
 		<description><![CDATA[Hub has no more memory]]></description>
 		<since>0.2.0</since>
+	</option>
+
+	<option name="msg_auth_unavailable" type="message" default="Logins are unavailable right now, try again later">
+		<description><![CDATA[This message is sent to users logging in to an auth_proxy hub while it has no link to its master, which holds the accounts.]]></description>
+		<since>0.9.0</since>
 	</option>
 
 	<option name="msg_user_share_size_low" type="message" default="User is not sharing enough">

@@ -1100,7 +1100,7 @@ static struct hub_user* lt_pending_user(void)
 	return &lt_user;
 }
 
-/* No master link: nothing to ask, the caller logs in locally. */
+/* No master link: nothing to ask, the caller refuses the login. */
 EXO_TEST(link_acq_no_master, {
 	lt_fresh();
 	return link_auth_query(lt_hub, lt_pending_user(), "nick") == 0;
@@ -1435,6 +1435,8 @@ EXO_TEST(link_route_only_relayed_commands, {
 	lt_send("LRTE DCMD QAAD AAAB Menu TTBMSG\\s%[myNI]\n");
 	lt_send("LRTE BRES QAAD SIfile\n");
 	lt_send("LRTE ERES QAAD AAAB SIfile\n");
+	lt_send("LRTE DSID QAAD AAAB AAAB\n");
+	lt_send("LRTE EGPA QAAD AAAB ABCDEF\n");
 	ok = !lt_p.closed && tu_queue_count(lt_local_target) == 0;
 	lt_send("LRTE BMSG QAAD hello\n");
 	lt_send("LRTE DRES QAAD AAAB SIfile\n");

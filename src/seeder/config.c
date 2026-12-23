@@ -382,9 +382,7 @@ static int seed_config_parse_line(char* line, int line_no, struct seed_config* c
 /**
  * Read a whole configuration file into memory.
  *
- * Deliberately not file_read_lines(): that reads into a fixed MAX_RECV_BUF
- * stack buffer and silently truncates anything larger, which for a config file
- * means quietly ignoring settings. Here an oversized file is an error instead.
+ * An oversized file is an error: cutting it off would quietly ignore settings.
  *
  * @return a NUL terminated buffer the caller must hub_free(), or NULL.
  */

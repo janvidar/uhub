@@ -56,6 +56,16 @@ Incompatible changes (action required beyond replacing the binaries):
 - The metrics endpoint on a TLS hub answers plain HTTP from loopback only. A
   plain-text request for metrics_path from anywhere else gets 403, whatever its
   token; scrape over https:// on the same port.
+- An auth_proxy hub with no link to its master refuses every login, guests
+  included, instead of admitting everyone as a guest: only the master can tell
+  whether a nick is registered. Clients are told to try again in a minute (new
+  message msg_auth_unavailable). Users already logged in stay.
+- With the built-in default plugins, a users.db that exists but cannot be opened
+  stops the hub from starting. This happens if it was created with "sudo
+  uhub-passwd": make the user the hub runs as its owner.
+- mod_auth_simple does not load, and the hub does not start, if its file is
+  missing. A configuration, plugins, users.conf, messages, boards or
+  mod_auth_simple file containing a NUL byte is refused.
 - Plain-text addresses are refused where the hub sends someone else:
   http_redirect_addr takes only https://, tls_require_redirect_addr and
   !redirect only adcs:// (adc:// and dchub:// go; !redirect now also accepts the
@@ -219,6 +229,19 @@ Security:
   kept the hub at full CPU until it timed out. uhub-seeder did the same for a
   partial TLS handshake.
 
+- Policy plugins (mod_chat_is_privileged, mod_no_guest_downloads, mod_chat_only,
+  scripts) could be bypassed. Feature-cast chat (FMSG) now counts as main chat
+  for commands, !mute, plugins, logging and history; every directed form of
+  CTM, RCM, NAT and RNT asks the connect hooks, and broadcast forms are dropped.
+- Commands only a hub may send (SID, GPA, SUP and others), and broadcast STA,
+  are no longer relayed between users.
+- users.conf, mod_auth_simple and other configuration files were cut off after
+  64 KiB without a word, so later bans did not apply and later accounts could be
+  used without a password. They are now read whole.
+- Registered nicks could be used without a password, with guest rights, when the
+  accounts were unavailable: an unreadable default users.db, a missing
+  mod_auth_simple file, a damaged or locked mod_auth_sqlite database, or an
+  auth_proxy hub without its master. Each now refuses, as described above.
 Fixes:
 - SIGTERM or SIGINT arriving while the hub was writing to its log could hang it
   for good: the signal handler logged as well.

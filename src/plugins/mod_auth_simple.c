@@ -169,7 +169,7 @@ static struct acl_data* load_acl(const char* config, struct plugin_handle* handl
 		return 0;
 	}
 
-	if (file_read_lines(data->file, data->users, &parse_line) == -1)
+	if (file_read_lines(data->file, data->users, &parse_line) < 0)
 	{
 		/* Fail closed: a configured-but-unreadable ACL file is a misconfiguration.
 		   Returning success here would load an empty ACL, which with exclusive=1

@@ -49,6 +49,12 @@ extern void plugin_unload(struct plugin_handle* plugin);
 extern int plugin_initialize(struct hub_config* config, struct hub_info* hub);
 
 /**
+ * Whether a data file is there, readable or not. Only a path that certainly
+ * does not exist gives 0: one that cannot be looked at may well hold accounts.
+ */
+extern int plugin_data_exists(const char* file);
+
+/**
  * Print the plugin set this configuration would run -- either the configured
  * plugins file or the built-in defaults -- without loading anything.
  */

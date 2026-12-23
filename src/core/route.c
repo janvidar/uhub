@@ -28,6 +28,34 @@
 #include "core/route.h"
 #include "core/usermanager.h"
 
+int route_user_may_send(const struct adc_message* msg)
+{
+	/* The command without its context letter. */
+	switch (msg->cmd & 0x00ffffff)
+	{
+		case FOURCC(0, 'S', 'I', 'D'):
+		case FOURCC(0, 'S', 'U', 'P'):
+		case FOURCC(0, 'G', 'P', 'A'):
+		case FOURCC(0, 'P', 'A', 'S'):
+		case FOURCC(0, 'I', 'N', 'F'):
+		case FOURCC(0, 'Q', 'U', 'I'):
+		case FOURCC(0, 'C', 'M', 'D'):
+		case FOURCC(0, 'T', 'C', 'P'): /* HBRI */
+		case FOURCC(0, 'H', 'I', 'S'): /* HIS0 */
+		case FOURCC(0, 'B', 'B', 'D'): /* BBS0 */
+		case FOURCC(0, 'B', 'B', 'L'):
+		case FOURCC(0, 'B', 'B', 'P'):
+		case FOURCC(0, 'B', 'B', '0'):
+			return 0;
+
+		case FOURCC(0, 'S', 'T', 'A'):
+			return msg->cache[0] == 'D' || msg->cache[0] == 'E';
+
+		default:
+			return 1;
+	}
+}
+
 /*
  * RTF0: the RT flag is only meaningful to clients that negotiated RTF0, so a
  * rich text message is relayed in two variants -- the original to RTF0 clients,

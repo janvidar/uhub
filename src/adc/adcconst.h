@@ -123,8 +123,18 @@ typedef uint32_t fourcc_t;
 #define ADC_CMD_DRCM FOURCC('D', 'R', 'C', 'M')
 #define ADC_CMD_ECTM FOURCC('E', 'C', 'T', 'M')
 #define ADC_CMD_ERCM FOURCC('E', 'R', 'C', 'M')
+#define ADC_CMD_BCTM FOURCC('B', 'C', 'T', 'M') /* never legitimate */
+#define ADC_CMD_FCTM FOURCC('F', 'C', 'T', 'M') /* never legitimate */
+#define ADC_CMD_BRCM FOURCC('B', 'R', 'C', 'M') /* never legitimate */
+#define ADC_CMD_FRCM FOURCC('F', 'R', 'C', 'M') /* never legitimate */
 #define ADC_CMD_DNAT FOURCC('D', 'N', 'A', 'T') /* NATT: NAT Extension */
 #define ADC_CMD_DRNT FOURCC('D', 'R', 'N', 'T') /* NATT: NAT Extension */
+#define ADC_CMD_ENAT FOURCC('E', 'N', 'A', 'T')
+#define ADC_CMD_ERNT FOURCC('E', 'R', 'N', 'T')
+#define ADC_CMD_BNAT FOURCC('B', 'N', 'A', 'T') /* never legitimate */
+#define ADC_CMD_FNAT FOURCC('F', 'N', 'A', 'T') /* never legitimate */
+#define ADC_CMD_BRNT FOURCC('B', 'R', 'N', 'T') /* never legitimate */
+#define ADC_CMD_FRNT FOURCC('F', 'R', 'N', 'T') /* never legitimate */
 
 /* chat messages */
 #define ADC_CMD_BMSG FOURCC('B', 'M', 'S', 'G')

@@ -430,26 +430,32 @@ struct plugin_default
 {
 	const char* name;   /* Bare name; the loader supplies the extension. */
 	const char* params;
+	const char* accounts; /* Account database, if the plugin keeps one. */
 };
 
 static const struct plugin_default default_plugins[] = {
-	{ "mod_auth_sqlite",  "file=" UHUB_STATE_DIR "/users.db" },
+	{ "mod_auth_sqlite",  "file=" UHUB_STATE_DIR "/users.db", UHUB_STATE_DIR "/users.db" },
 #ifndef WIN32
-	{ "mod_logging",      "syslog=true" },
+	{ "mod_logging",      "syslog=true", NULL },
 #endif
-	{ "mod_topic",        "" },
-	{ "mod_chat_history", "" },
-	{ "mod_ucmd",         "" },
-	{ "mod_users",        "" },
+	{ "mod_topic",        "", NULL },
+	{ "mod_chat_history", "", NULL },
+	{ "mod_ucmd",         "", NULL },
+	{ "mod_users",        "", NULL },
 };
 
 /*
  * Loads the built-in plugin set. Unlike a configured plugins file, a default
  * that fails to load is reported and skipped rather than taken as fatal: the
  * operator did not ask for these by name, and killing a hub over a default is
- * exactly the failure this set exists to avoid. Always succeeds.
+ * exactly the failure this set exists to avoid.
+ *
+ * The exception is the auth plugin when its database exists. Without it every
+ * registered nick is free for a guest to take without a password, and every ban
+ * in the database is lifted, so that is a failure (-1). With no database there
+ * are no accounts to protect.
  */
-static void plugin_load_defaults(struct hub_info* hub)
+static int plugin_load_defaults(struct hub_info* hub)
 {
 	struct uhub_plugins* handle = hub->plugins;
 	size_t i;
@@ -477,9 +483,23 @@ static void plugin_load_defaults(struct hub_info* hub)
 
 		if (plugin)
 			list_append(handle->loaded, plugin);
+		else if (def->accounts && plugin_data_exists(def->accounts))
+		{
+			LOG_FATAL("Default plugin \"%s\" could not be loaded, but \"%s\" exists: without it, registered "
+				"nicks could be used without a password. Check that the user the hub runs as owns the file.",
+				def->name, def->accounts);
+			return -1;
+		}
 		else
 			LOG_WARN("Skipping default plugin \"%s\" -- it could not be loaded.", def->name);
 	}
+	return 0;
+}
+
+int plugin_data_exists(const char* file)
+{
+	struct stat st;
+	return stat(file, &st) == 0 || (errno != ENOENT && errno != ENOTDIR);
 }
 
 /*
@@ -508,6 +528,20 @@ void plugin_dump_effective(struct hub_config* config)
 		fprintf(stdout, "#   %s %s\n", default_plugins[i].name, default_plugins[i].params);
 }
 
+/* Take back the plugins loaded before one that failed. */
+static void plugin_initialize_undo(struct hub_info* hub)
+{
+	/* The list holds fully-loaded plugin_handle*; they must go through
+	   plugin_unload (unregister + dlclose + free filename/internals), not
+	   a plain hub_free_handle which would leak the library handle and skip
+	   each plugin's unregister. */
+	list_clear(hub->plugins->loaded, plugin_unload_ptr);
+	list_destroy(hub->plugins->loaded);
+	hub->plugins->loaded = 0;
+	hub_free(hub->plugins->plugin_dir);
+	hub->plugins->plugin_dir = NULL;
+}
+
 int plugin_initialize(struct hub_config* config, struct hub_info* hub)
 {
 	int ret;
@@ -524,13 +558,7 @@ int plugin_initialize(struct hub_config* config, struct hub_info* hub)
 		ret = file_read_lines(config->file_plugins, hub, &plugin_parse_line);
 		if (ret == -1)
 		{
-			/* The list holds fully-loaded plugin_handle*; they must go through
-			   plugin_unload (unregister + dlclose + free filename/internals), not
-			   a plain hub_free_handle which would leak the library handle and skip
-			   each plugin's unregister. */
-			list_clear(hub->plugins->loaded, plugin_unload_ptr);
-			list_destroy(hub->plugins->loaded);
-			hub->plugins->loaded = 0;
+			plugin_initialize_undo(hub);
 			return -1;
 		}
 
@@ -544,8 +572,11 @@ int plugin_initialize(struct hub_config* config, struct hub_info* hub)
 			config->file_plugins);
 	}
 
-	if (config->plugin_defaults)
-		plugin_load_defaults(hub);
+	if (config->plugin_defaults && plugin_load_defaults(hub) < 0)
+	{
+		plugin_initialize_undo(hub);
+		return -1;
+	}
 
 	return 0;
 }

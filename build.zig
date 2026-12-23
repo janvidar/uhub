@@ -159,6 +159,7 @@ const tcc_sources = [_][]const u8{
     "test_hub_ban.tcc",
     "test_help_rtf0.tcc",
     "test_hub.tcc",
+    "test_hub_policy.tcc",
     "test_inf.tcc",
     "test_ipfilter.tcc",
     "test_keepalive.tcc",
@@ -169,6 +170,7 @@ const tcc_sources = [_][]const u8{
     "test_message.tcc",
     "test_metrics.tcc",
     "test_misc.tcc",
+    "test_mod_auth_simple.tcc",
     "test_mod_auth_sqlite.tcc",
     "test_mod_chat_history.tcc",
     "test_mod_guest_passwd.tcc",
@@ -596,6 +598,7 @@ pub fn build(b: *std.Build) void {
         ctx.addSources(autotest_mod, &.{"autotest/mod_joins_shim.c"});
         ctx.addSources(autotest_mod, &.{"autotest/mod_welcome_shim.c"});
         ctx.addSources(autotest_mod, &.{"autotest/mod_no_guest_downloads_shim.c"});
+        ctx.addSources(autotest_mod, &.{"autotest/mod_auth_simple_shim.c"});
         ctx.addSources(autotest_mod, &.{"autotest/testutil_net.c"});
         ctx.addSqlite(autotest_mod);
         ctx.addAutotest(autotest_mod);

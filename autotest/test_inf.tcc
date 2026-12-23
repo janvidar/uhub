@@ -195,10 +195,20 @@ EXO_TEST(inf_auth_proxy_account_challenged, {
 	CHECK_INF("BINF " USER_SID " NI" USER_NICK " ID" USER_CID " PD" USER_PID "\n", 1);
 });
 
-/* No master reachable: the query was never sent, and the user is a guest. */
-EXO_TEST(inf_auth_proxy_no_master_is_guest, {
+/* No master reachable: the query was never sent, and the nick may be a
+   registered one, so nobody gets in with it. */
+EXO_TEST(inf_auth_proxy_no_master_refused, {
 	inf_reset();
 	inf_hub->config->auth_proxy = 1;
+	CHECK_INF("BINF " USER_SID " NI" USER_NICK " ID" USER_CID " PD" USER_PID "\n", status_msg_auth_unavailable);
+});
+
+/* A nick the master does not know is a guest. */
+EXO_TEST(inf_auth_proxy_guest, {
+	inf_reset();
+	inf_hub->config->auth_proxy = 1;
+	inf_user->auth_proxy_resolved = 1;
+	inf_user->auth_proxy_cred = auth_cred_guest;
 	CHECK_INF("BINF " USER_SID " NI" USER_NICK " ID" USER_CID " PD" USER_PID "\n", 0);
 });
 

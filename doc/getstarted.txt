@@ -86,8 +86,12 @@ Before anything else, give yourself an operator account -- credentials come
 from the authentication plugin, so without one nobody can administer the hub
 and every operator command is unreachable:
 
-  % sudo uhub-passwd /var/lib/uhub/users.db create
-  % sudo uhub-passwd /var/lib/uhub/users.db add <nick> <password> admin
+  % sudo -u uhub uhub-passwd /var/lib/uhub/users.db create
+  % sudo -u uhub uhub-passwd /var/lib/uhub/users.db add <nick> <password> admin
+
+Run it as the user the hub runs as ("uhub" here): the hub must be able to read
+and write the database, and does not start if it cannot open one that exists.
+If you created it as root, "sudo chown uhub /var/lib/uhub/users.db" fixes it.
 
 Start the hub in the foreground for the first time. Shut it down, by pressing CTRL+C.
 

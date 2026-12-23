@@ -2434,7 +2434,7 @@ static void link_log_chat(struct hub_info* hub, struct hub_user* sender, struct 
 	char* message;
 	char* decoded;
 
-	if (msg->cmd != ADC_CMD_BMSG)
+	if (msg->cmd != ADC_CMD_BMSG && msg->cmd != ADC_CMD_FMSG)
 		return;
 
 	message = adc_msg_get_argument(msg, 0);
@@ -2448,9 +2448,8 @@ static void link_log_chat(struct hub_info* hub, struct hub_user* sender, struct 
 /* Whether a peer may route this message for one of its users: what a uhub
    peer relays and nothing else. Broadcasts are chat and searches
    (link_relay_broadcast). Directed messages are whatever the hub routes for
-   its own users -- except presence and quits, which travel as LINF/LQUI, user
-   commands, and the echoed search replies the hub drops (see
-   hub_handle_message). */
+   its own users (see hub_handle_message), which leaves out presence and quits
+   -- those travel as LINF/LQUI -- and the echoed search replies. */
 static int link_route_allowed(const struct adc_message* msg)
 {
 	switch (msg->cache[0])
@@ -2462,20 +2461,8 @@ static int link_route_allowed(const struct adc_message* msg)
 
 		case 'D':
 		case 'E':
-			switch (msg->cmd)
-			{
-				case ADC_CMD_DINF:
-				case ADC_CMD_EINF:
-				case ADC_CMD_DQUI:
-				case ADC_CMD_EQUI:
-				case ADC_CMD_DCMD:
-				case ADC_CMD_ECMD:
-				case ADC_CMD_ERES:
-				case ADC_CMD_EPSR:
-					return 0;
-				default:
-					return 1;
-			}
+			return msg->cmd != ADC_CMD_ERES && msg->cmd != ADC_CMD_EPSR &&
+				route_user_may_send(msg);
 
 		default:
 			return 0;

@@ -1,6 +1,7 @@
 #include "system.h"
 #include "util/log.h"
 #include "util/misc.h"
+#include "uhub_limits.h"
 
 EXO_TEST(is_num_0,  { return is_num('0'); });
 EXO_TEST(is_num_1,  { return is_num('1'); });
@@ -299,4 +300,99 @@ EXO_TEST(log_enabled_matches_the_threshold, {
 
 	hub_set_log_verbosity(restore);
 	return ok;
+});
+
+/* -- file_read_lines ------------------------------------------------------ */
+
+#define FRL_FILE "test_misc_lines.txt"
+
+struct frl_seen
+{
+	int lines;
+	size_t bytes;
+	char last[32];
+};
+
+static int frl_line(char* line, int count, void* ptr)
+{
+	struct frl_seen* seen = (struct frl_seen*) ptr;
+	(void) count;
+	if (!strcmp(line, "stop"))
+		return -1;
+	seen->lines++;
+	seen->bytes += strlen(line);
+	snprintf(seen->last, sizeof(seen->last), "%.31s", line);
+	return 0;
+}
+
+static int frl_read(const char* data, size_t length, struct frl_seen* seen)
+{
+	FILE* f = fopen(FRL_FILE, "wb");
+	int ret;
+	memset(seen, 0, sizeof(*seen));
+	if (!f)
+		return -100;
+	fwrite(data, 1, length, f);
+	fclose(f);
+	ret = file_read_lines(FRL_FILE, seen, frl_line);
+	remove(FRL_FILE);
+	return ret;
+}
+
+EXO_TEST(file_read_lines_small, {
+	struct frl_seen seen;
+	return frl_read("a\n\nbc", 5, &seen) == 3 && seen.lines == 2 && !strcmp(seen.last, "bc");
+});
+
+EXO_TEST(file_read_lines_empty, {
+	struct frl_seen seen;
+	return frl_read("", 0, &seen) == 0 && seen.lines == 0;
+});
+
+EXO_TEST(file_read_lines_missing, {
+	struct frl_seen seen;
+	remove(FRL_FILE);
+	return file_read_lines(FRL_FILE, &seen, frl_line) == -2;
+});
+
+/* Every line of a file many times the old 64 KiB, none cut in two. */
+EXO_TEST(file_read_lines_large, {
+	const int n = 40000;
+	struct frl_seen seen;
+	char* data = (char*) malloc(n * 11 + 1);
+	int i;
+	int ok;
+	for (i = 0; i < n; i++)
+		snprintf(data + i * 11, 12, "line %05d\n", i);
+	ok = frl_read(data, n * 11, &seen) > 0
+		&& seen.lines == n && seen.bytes == (size_t) n * 10 && !strcmp(seen.last, "line 39999");
+	free(data);
+	return ok;
+});
+
+/* Around the size of the first read, where the buffer has to grow. */
+EXO_TEST(file_read_lines_buffer_edges, {
+	size_t length;
+	char* data = (char*) malloc(2 * MAX_RECV_BUF + 8);
+	int ok = 1;
+	memset(data, 'x', 2 * MAX_RECV_BUF + 8);
+	for (length = MAX_RECV_BUF - 3; length <= MAX_RECV_BUF + 3; length++)
+	{
+		struct frl_seen seen;
+		ok = ok && frl_read(data, length, &seen) == 1 && seen.bytes == length;
+		ok = ok && frl_read(data, length + MAX_RECV_BUF, &seen) == 1 && seen.bytes == length + MAX_RECV_BUF;
+	}
+	free(data);
+	return ok;
+});
+
+EXO_TEST(file_read_lines_handler_error, {
+	struct frl_seen seen;
+	return frl_read("a\nstop\nb\n", 9, &seen) == -1 && seen.lines == 1;
+});
+
+/* A NUL would end the text early and leave out what follows it. */
+EXO_TEST(file_read_lines_nul_refused, {
+	struct frl_seen seen;
+	return frl_read("a\n\0\nb\n", 6, &seen) == -1 && seen.lines == 0;
 });

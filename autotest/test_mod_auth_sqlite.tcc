@@ -545,6 +545,24 @@ EXO_TEST(mas_unknown_passed_on, {
 	return mas_stop(mas_plugin.funcs.auth_get_user(&mas_plugin, "stranger", &info) == st_default);
 });
 
+/* A database that cannot be read is not one without accounts: nobody can tell
+   whether the nick is registered, so it is refused. */
+EXO_TEST(mas_damaged_database_refused, {
+	struct auth_info info;
+	FILE* f;
+	int i;
+	mas_stop(1);
+	f = fopen(MAS_DB, "w");
+	if (!f)
+		return 0;
+	for (i = 0; i < 200; i++)
+		fprintf(f, "this is not a database\n");
+	fclose(f);
+	if (plugin_register(&mas_plugin, "file=" MAS_DB) != 0)
+		return mas_stop(0);
+	return mas_stop(mas_plugin.funcs.auth_get_user(&mas_plugin, "Boss", &info) == st_deny);
+});
+
 /* exclusive: only accounts in this database may log in. */
 EXO_TEST(mas_exclusive_unknown_refused, {
 	struct auth_info info;
