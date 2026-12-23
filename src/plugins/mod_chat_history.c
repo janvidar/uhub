@@ -45,14 +45,22 @@ static void history_add(struct plugin_handle* plugin, struct plugin_user* from, 
 	struct chat_history_data* data = (struct chat_history_data*) plugin->ptr;
 	const char* ts = get_timestamp(time(NULL));
 	const char* nick = plugin->hub.get_user_nick(plugin, from);
-	/* Format: "%s <%s> %s\n" = timestamp + " <" + nick + "> " + message + "\n" */
-	size_t loglen = strlen(ts) + strlen(nick) + strlen(message) + 6;
-	char* log = hub_malloc(loglen + 1);
+	struct cbuffer* buf = cbuf_create(strlen(ts) + strlen(nick) + strlen(message) + 8);
+	char* log;
 
+	if (!buf)
+		return;
+
+	cbuf_append_format(buf, "%s <", ts);
+	cbuf_append_quoted(buf, nick);
+	cbuf_append(buf, "> ");
+	cbuf_append_quoted(buf, message);
+	cbuf_append(buf, "\n");
+	log = hub_strdup(cbuf_get(buf));
+	cbuf_destroy(buf);
 	if (!log)
 		return;
 
-	snprintf(log, loglen + 1, "%s <%s> %s\n", ts, nick, message);
 	list_append(data->chat_history, log);
 	while (list_size(data->chat_history) > data->history_max)
 	{
@@ -159,7 +167,7 @@ static void set_error_message(struct plugin_handle* plugin, const char* msg)
 static struct chat_history_data* parse_config(const char* line, struct plugin_handle* plugin)
 {
 	struct chat_history_data* data = (struct chat_history_data*) hub_malloc_zero(sizeof(struct chat_history_data));
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	char* token = cfg_token_get_first(tokens);
 
 	/* hub_malloc is plain malloc in release builds, so uhub_assert (a no-op under

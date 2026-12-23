@@ -108,7 +108,13 @@ void hub_log_initialize(const char* file, int syslog)
 		return;
 	}
 
-	logfile = fopen(file, "a");
+	/* Addresses and nicks: not for every user on the machine. */
+	{
+		int fd = open(file, O_WRONLY | O_CREAT | O_APPEND, 0640);
+		logfile = (fd == -1) ? NULL : fdopen(fd, "a");
+		if (!logfile && fd != -1)
+			close(fd);
+	}
 	if (!logfile)
 	{
 		logfile = stderr;

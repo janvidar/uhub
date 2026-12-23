@@ -31,6 +31,13 @@ extern void cbuf_destroy(struct cbuffer* buf);
 extern void cbuf_resize(struct cbuffer* buf, size_t capacity);
 extern void cbuf_append_bytes(struct cbuffer* buf, const char* msg, size_t len);
 extern void cbuf_append(struct cbuffer* buf, const char* msg);
+
+/**
+ * Append text, with each line of it after the first marked by "\n    | ". For
+ * text by a user put among lines that mean something of their own: a line left
+ * at the margin could pose as one of those.
+ */
+extern void cbuf_append_quoted(struct cbuffer* buf, const char* text);
 extern void cbuf_append_format(struct cbuffer* buf, const char* format, ...);
 extern void cbuf_append_strftime(struct cbuffer* buf, const char* format, const struct tm* tm);
 

@@ -184,3 +184,44 @@ size_t cbuf_size(struct cbuffer* buf)
 {
 	return buf->size;
 }
+
+/*
+ * The length of the line break at 'str', or 0 if there is none: a newline, and
+ * whatever else a client may show as one -- CR, VT, FF, and in UTF-8 NEL
+ * (U+0085) and the line and paragraph separators (U+2028, U+2029).
+ */
+static size_t line_break_length(const char* str)
+{
+	const unsigned char* s = (const unsigned char*) str;
+
+	if (s[0] == '\r' && s[1] == '\n')
+		return 2;
+	if (s[0] >= '\n' && s[0] <= '\r')
+		return 1;
+	if (s[0] == 0xc2 && s[1] == 0x85)
+		return 2;
+	if (s[0] == 0xe2 && s[1] == 0x80 && (s[2] == 0xa8 || s[2] == 0xa9))
+		return 3;
+	return 0;
+}
+
+void cbuf_append_quoted(struct cbuffer* buf, const char* text)
+{
+	const char* start = text;
+	const char* pos = text;
+
+	while (*pos)
+	{
+		size_t len = line_break_length(pos);
+		if (!len)
+		{
+			pos++;
+			continue;
+		}
+		cbuf_append_bytes(buf, start, (size_t) (pos - start));
+		cbuf_append(buf, "\n    | ");
+		pos += len;
+		start = pos;
+	}
+	cbuf_append(buf, start);
+}

@@ -58,7 +58,7 @@ static int log_open_file(struct plugin_handle* plugin, struct log_data* data)
 {
 	(void) plugin;
 	int flags = O_CREAT | O_APPEND | O_WRONLY;
-	data->fd = open(data->logfile, flags, 0664);
+	data->fd = open(data->logfile, flags, 0640);
 	return (data->fd != -1);
 }
 
@@ -74,7 +74,7 @@ static int log_open_syslog(struct plugin_handle* plugin)
 static struct log_data* parse_config(const char* line, struct plugin_handle* plugin)
 {
 	struct log_data* data = (struct log_data*) hub_malloc(sizeof(struct log_data));
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	char* token = cfg_token_get_first(tokens);
 
 	if (!data)

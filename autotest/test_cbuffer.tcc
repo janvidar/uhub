@@ -164,3 +164,22 @@ EXO_TEST(cbuf_markdown_code_empty, { return cbuf_md_code_is("", "``"); });
 /* Markup inside a code span is literal, so only the cell separator is escaped. */
 EXO_TEST(cbuf_markdown_code_literal, { return cbuf_md_code_is("*a* _b_", "`*a* _b_`"); });
 EXO_TEST(cbuf_markdown_code_pipe, { return cbuf_md_code_is("a|b", "`a\\|b`"); });
+
+static int quoted_is(const char* text, const char* expect)
+{
+	struct cbuffer* b = cbuf_create(8);
+	int ok;
+	cbuf_append_quoted(b, text);
+	ok = !strcmp(cbuf_get(b), expect);
+	cbuf_destroy(b);
+	return ok;
+}
+
+/* Whatever a client may show as a new line does not start at the margin. */
+EXO_TEST(cbuffer_quoted_plain, { return quoted_is("hello", "hello") && quoted_is("", ""); });
+EXO_TEST(cbuffer_quoted_lines, { return quoted_is("a\nb\r\nc\rd\n", "a\n    | b\n    | c\n    | d\n    | "); });
+EXO_TEST(cbuffer_quoted_vt_ff, { return quoted_is("a\vb\fc", "a\n    | b\n    | c"); });
+EXO_TEST(cbuffer_quoted_unicode, {
+	return quoted_is("a\xc2\x85" "b\xe2\x80\xa8" "c\xe2\x80\xa9" "d", "a\n    | b\n    | c\n    | d")
+		&& quoted_is("\xc2\xa5 \xe2\x80\xa6", "\xc2\xa5 \xe2\x80\xa6");
+});

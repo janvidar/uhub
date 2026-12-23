@@ -155,6 +155,15 @@ static int get_messages_callback(void* ptr, int argc, char **argv, char **colNam
 	return 0;
 }
 
+static void append_line(struct cbuffer* buf, const struct chat_history_line* line)
+{
+	cbuf_append_format(buf, "[%s] <", line->time);
+	cbuf_append_quoted(buf, line->from);
+	cbuf_append(buf, "> ");
+	cbuf_append_quoted(buf, line->message);
+	cbuf_append(buf, "\n");
+}
+
 void user_login(struct plugin_handle* plugin, struct plugin_user* user)
 {
 	struct chat_history_data* data = (struct chat_history_data*) plugin->ptr;
@@ -171,7 +180,7 @@ void user_login(struct plugin_handle* plugin, struct plugin_user* user)
 		history_line = (struct chat_history_line*) list_get_last(found);
 		while (history_line)
 		{
-			cbuf_append_format(buf, "[%s] <%s> %s\n", history_line->time, history_line->from, history_line->message);
+			append_line(buf, history_line);
 			list_remove(found, history_line);
 			hub_free(history_line);
 			history_line = (struct chat_history_line*) list_get_last(found);
@@ -218,7 +227,7 @@ static int command_history(struct plugin_handle* plugin, struct plugin_user* use
 		history_line = (struct chat_history_line*) list_get_last(found);
 		while (history_line)
 		{
-			cbuf_append_format(buf, "[%s] <%s> %s\n", history_line->time, history_line->from, history_line->message);
+			append_line(buf, history_line);
 			list_remove(found, history_line);
 			hub_free(history_line);
 			history_line = (struct chat_history_line*) list_get_last(found);
@@ -266,7 +275,7 @@ static void set_error_message(struct plugin_handle* plugin, const char* msg)
 static struct chat_history_data* parse_config(const char* line, struct plugin_handle* plugin)
 {
 	struct chat_history_data* data = (struct chat_history_data*) hub_malloc_zero(sizeof(struct chat_history_data));
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	char* token = cfg_token_get_first(tokens);
 
 	/* hub_malloc is plain malloc in release builds, so uhub_assert (a no-op under
@@ -298,6 +307,7 @@ static struct chat_history_data* parse_config(const char* line, struct plugin_ha
 		{
 			if (!data->db)
 			{
+				file_create_private(cfg_settings_get_value(setting), 0600);
 				if (sqlite3_open(cfg_settings_get_value(setting), &data->db))
 				{
 					cfg_tokens_free(tokens);
