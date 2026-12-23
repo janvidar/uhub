@@ -55,3 +55,18 @@ EXO_TEST(masi_missing_file_refused, {
 	remove(MASI_FILE);
 	return mod_auth_simple_register(&p, "file=" MASI_FILE) != 0;
 });
+
+/* An account without a password would let anybody in under its nick. */
+EXO_TEST(masi_line_without_password_refused, {
+	struct plugin_handle p;
+	FILE* f = fopen(MASI_FILE, "w");
+	int ok;
+	if (!f)
+		return 0;
+	fputs("user good secret\nadmin Boss\n", f);
+	fclose(f);
+	memset(&p, 0, sizeof(p));
+	ok = mod_auth_simple_register(&p, "file=" MASI_FILE) != 0;
+	remove(MASI_FILE);
+	return ok;
+});

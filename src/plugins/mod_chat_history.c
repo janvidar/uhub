@@ -638,7 +638,7 @@ static struct chat_history_data* parse_config_failed(struct chat_history_data* d
 static struct chat_history_data* parse_config(const char* line, struct plugin_handle* plugin)
 {
 	struct chat_history_data* data = (struct chat_history_data*) hub_malloc_zero(sizeof(struct chat_history_data));
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	char* token = cfg_token_get_first(tokens);
 
 	/* hub_malloc is plain malloc in release builds, so uhub_assert (a no-op under

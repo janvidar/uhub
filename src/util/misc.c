@@ -60,6 +60,54 @@ void file_create_private(const char* path, mode_t mode)
 #endif
 }
 
+int file_open_as_root(const char* path, int flags, mode_t mode)
+{
+#ifdef WIN32
+	return open(path, flags, mode);
+#else
+	struct stat st;
+	int fd;
+
+	if (geteuid() != 0)
+		return open(path, flags, mode);
+
+	fd = open(path, (flags & ~O_TRUNC) | O_NOFOLLOW, mode);
+	if (fd == -1 && lstat(path, &st) == 0 && S_ISLNK(st.st_mode) && st.st_uid == 0)
+	{
+		/* Safe to follow only if the link cannot be exchanged meanwhile. */
+		const char* slash = strrchr(path, '/');
+		char* dir = slash ? hub_strndup(path, (slash == path) ? 1 : (size_t) (slash - path)) : hub_strdup(".");
+		int trusted = stat(dir, &st) == 0 && st.st_uid == 0
+			&& (!(st.st_mode & (S_IWGRP | S_IWOTH)) || (st.st_mode & S_ISVTX));
+		hub_free(dir);
+		if (trusted)
+			fd = open(path, flags & ~O_TRUNC, mode);
+		else
+			errno = ELOOP;
+	}
+	if (fd == -1)
+		return -1;
+
+	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+	{
+		if (st.st_nlink > 1)
+		{
+			close(fd);
+			errno = EMLINK;
+			return -1;
+		}
+		if ((flags & O_TRUNC) && ftruncate(fd, 0) == -1)
+		{
+			int err = errno;
+			close(fd);
+			errno = err;
+			return -1;
+		}
+	}
+	return fd;
+#endif
+}
+
 int file_is_world_readable(const char* path)
 {
 #ifdef WIN32

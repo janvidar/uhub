@@ -96,10 +96,15 @@ void hub_log_initialize(const char* file, int syslog)
 	}
 
 	/* Addresses, nicks and, with the chat log, conversations. */
-	file_create_private(file, 0640);
-	logfile = fopen(file, "a");
+	{
+		int fd = file_open_as_root(file, O_WRONLY | O_CREAT | O_APPEND, 0640);
+		logfile = (fd == -1) ? NULL : fdopen(fd, "a");
+		if (!logfile && fd != -1)
+			close(fd);
+	}
 	if (!logfile)
 	{
+		fprintf(stderr, "Unable to open log file %s: %s\n", file, strerror(errno));
 		logfile = stderr;
 		return;
 	}

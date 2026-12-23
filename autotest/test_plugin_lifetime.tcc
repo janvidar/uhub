@@ -1,5 +1,7 @@
 #include "system.h"
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "util/list.h"
 #include "util/memory.h"
 #include "core/commands.h"
@@ -45,6 +47,55 @@ EXO_TEST(plugin_data_exists_only_missing_is_missing, {
 	rmdir(dir);
 	return ok;
 });
+
+#ifdef HAVE_DLOPEN
+/* What the loader makes of a plugin file with these modes: 1 if it goes on to
+   load it (which fails, there is no code in it), 0 if it refuses it. Only the
+   log tells the two apart. */
+static int pd_accepts(mode_t file_mode, mode_t dir_mode)
+{
+	const char* dir = "test_plugin_open";
+	const char* file = "test_plugin_open/mod_x.so";
+	const char* log = "test_plugin_open.log";
+	char text[1024];
+	int saved = dup(2);
+	int fd = open(log, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	struct uhub_plugin* plugin;
+	ssize_t n;
+	FILE* f;
+	mkdir(dir, 0700);
+	f = fopen(file, "w");
+	if (!f || fd == -1 || saved == -1)
+		return -1;
+	fputs("not a shared object", f);
+	fclose(f);
+	chmod(file, file_mode);
+	chmod(dir, dir_mode);
+	fflush(stderr);
+	dup2(fd, 2);
+	plugin = plugin_open(file);
+	fflush(stderr);
+	dup2(saved, 2);
+	close(saved);
+	n = pread(fd, text, sizeof(text) - 1, 0);
+	close(fd);
+	text[n > 0 ? n : 0] = '\0';
+	chmod(dir, 0700);
+	remove(file);
+	remove(log);
+	rmdir(dir);
+	if (plugin)
+		return -1;
+	return strstr(text, "Refusing to load") ? 0 : (strstr(text, "Unable to open plugin") ? 1 : -1);
+}
+
+/* Nobody but its owner may be able to write a plugin, or to put another one in
+   its place. */
+EXO_TEST(plugin_open_refuses_writable, {
+	return pd_accepts(0644, 0755) == 1 && pd_accepts(0664, 0755) == 0 && pd_accepts(0646, 0755) == 0
+		&& pd_accepts(0644, 0775) == 0 && pd_accepts(0644, 0757) == 0;
+});
+#endif
 
 static struct hub_info pd_hub;
 static int pd_cleanups;

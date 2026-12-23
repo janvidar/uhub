@@ -102,7 +102,7 @@ static void set_error_message(struct plugin_handle* plugin, const char* msg)
 static struct welcome_data* parse_config(const char* line, struct plugin_handle* plugin)
 {
 	struct welcome_data* data = (struct welcome_data*) hub_malloc_zero(sizeof(struct welcome_data));
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	char* token = cfg_token_get_first(tokens);
 
 	if (!data)

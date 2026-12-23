@@ -669,3 +669,13 @@ EXO_TEST(mas_record_without_credential_refused, {
 	return mas_stop(mas_plugin.funcs.auth_get_user(&mas_plugin, "Boss", &info) == st_deny);
 });
 
+
+/* An account that is not there was neither updated nor deleted, and saying it
+   was would tell an operator that a password had been changed. */
+EXO_TEST(mas_update_and_delete_missing, {
+	struct auth_info a = mas_info("nobody", "secret", auth_cred_user);
+	if (!mas_start_with_boss())
+		return mas_stop(0);
+	return mas_stop(mas_plugin.funcs.auth_update_user(&mas_plugin, &a) != st_allow
+		&& mas_plugin.funcs.auth_delete_user(&mas_plugin, &a) != st_allow);
+});

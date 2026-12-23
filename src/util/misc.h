@@ -119,6 +119,19 @@ extern int uhub_mkdir(const char* path, mode_t mode);
  */
 extern void file_create_private(const char* path, mode_t mode);
 
+/**
+ * open() for a file the hub writes before it gives up root, such as its log and
+ * pid file. An account that owns the directory could otherwise put a link there
+ * and have root write to a file of its choice. So, as root only:
+ *  - a symbolic link is followed only if root owns it and nobody else can
+ *    replace it (/dev/stdout is one);
+ *  - a file with more than one name (a hard link) is refused.
+ * O_TRUNC, if given, is applied after those checks.
+ *
+ * @return a file descriptor, or -1 with errno set.
+ */
+extern int file_open_as_root(const char* path, int flags, mode_t mode);
+
 /** @return 1 if any local user may read the file. Always 0 on Windows. */
 extern int file_is_world_readable(const char* path);
 

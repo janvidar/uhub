@@ -46,36 +46,82 @@ struct plugin_hub_internals* get_internals(struct plugin_handle* handle)
 	return (struct plugin_hub_internals*) handle->handle->internals;
 }
 
+#ifdef HAVE_DLOPEN
+/* Whoever owns the hub's executable can make it do anything already. Covers a hub
+   run as root, or as an account of its own, from somebody's build directory. */
+static int plugin_owner_is_trusted(uid_t uid)
+{
+	struct stat st;
+	Dl_info self;
+
+	if (uid == 0 || uid == geteuid())
+		return 1;
+	if (stat("/proc/self/exe", &st) == 0)
+		return st.st_uid == uid;
+	return dladdr((void*) &plugin_open, &self) && self.dli_fname && strchr(self.dli_fname, '/')
+		&& stat(self.dli_fname, &st) == 0 && st.st_uid == uid;
+}
+
+/*
+ * The plugin is loaded into the hub's own address space, so a .so that anybody
+ * but its owner can rewrite, or exchange for another, is a local code-execution
+ * vector. Returns the real path to load it by -- the file that was looked at,
+ * whatever becomes of a symbolic link on the way there -- or NULL.
+ */
+static char* plugin_check_file(const char* filename)
+{
+	struct stat st;
+	struct stat dir_st;
+	char* path = realpath(filename, NULL);
+	char* dir = NULL;
+	const char* reason = NULL;
+
+	if (!path || stat(path, &st) != 0)
+	{
+		LOG_ERROR("Unable to stat plugin %s: %s", filename, strerror(errno));
+		free(path);
+		return NULL;
+	}
+
+	dir = hub_strdup(path);
+	*(strrchr(dir, '/') + 1) = '\0'; /* realpath() is absolute */
+
+	if (!S_ISREG(st.st_mode))
+		reason = "not a regular file";
+	else if (st.st_mode & (S_IWGRP | S_IWOTH))
+		reason = "it is group- or world-writable";
+	else if (!plugin_owner_is_trusted(st.st_uid))
+		reason = "it is owned by neither root, the hub's user nor the owner of the hub's executable";
+	else if (stat(dir, &dir_st) != 0)
+		reason = "its directory cannot be examined";
+	else if ((dir_st.st_mode & (S_IWGRP | S_IWOTH)) && !(dir_st.st_mode & S_ISVTX))
+		reason = "its directory is group- or world-writable";
+	else if (!plugin_owner_is_trusted(dir_st.st_uid))
+		reason = "its directory is owned by neither root, the hub's user nor the owner of the hub's executable";
+	hub_free(dir);
+
+	if (reason)
+	{
+		LOG_ERROR("Refusing to load plugin %s: %s.", filename, reason);
+		free(path);
+		return NULL;
+	}
+	return path;
+}
+#endif
+
 struct uhub_plugin* plugin_open(const char* filename)
 {
 	struct uhub_plugin* plugin;
+#ifdef HAVE_DLOPEN
+	char* path;
+#endif
 	LOG_PLUGIN("plugin_open: \"%s\"", filename);
 
 #ifdef HAVE_DLOPEN
-	/*
-	 * The plugin is loaded into the hub's own address space, so a .so that any
-	 * non-owner can rewrite is a local code-execution vector. Refuse to load
-	 * one that is group- or world-writable (a correctly installed plugin is
-	 * 0644/0755). Also require it to be a regular file.
-	 */
-	{
-		struct stat st;
-		if (stat(filename, &st) != 0)
-		{
-			LOG_ERROR("Unable to stat plugin %s: %s", filename, strerror(errno));
-			return 0;
-		}
-		if (!S_ISREG(st.st_mode))
-		{
-			LOG_ERROR("Refusing to load plugin %s: not a regular file.", filename);
-			return 0;
-		}
-		if (st.st_mode & (S_IWGRP | S_IWOTH))
-		{
-			LOG_ERROR("Refusing to load plugin %s: it is group- or world-writable.", filename);
-			return 0;
-		}
-	}
+	path = plugin_check_file(filename);
+	if (!path)
+		return 0;
 #endif
 
 	plugin = (struct uhub_plugin*) hub_malloc_zero(sizeof(struct uhub_plugin));
@@ -85,7 +131,8 @@ struct uhub_plugin* plugin_open(const char* filename)
 	}
 
 #ifdef HAVE_DLOPEN
-	plugin->handle = dlopen(filename, RTLD_LAZY);
+	plugin->handle = dlopen(path, RTLD_LAZY);
+	free(path);
 #else
 	plugin->handle = LoadLibraryExA(filename, NULL, 0);
 #endif

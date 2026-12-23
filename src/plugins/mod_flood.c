@@ -119,7 +119,7 @@ static plugin_st on_flood_detected(struct plugin_handle* plugin, struct plugin_u
 static struct flood_data* parse_config(const char* line, struct plugin_handle* plugin)
 {
 	struct flood_data* data = (struct flood_data*) hub_malloc_zero(sizeof(struct flood_data));
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	char* token = cfg_token_get_first(tokens);
 
 	if (!data)

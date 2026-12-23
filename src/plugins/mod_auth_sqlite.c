@@ -38,7 +38,7 @@ struct sql_data {
 
 static struct sql_data *parse_config(const char *line, struct plugin_handle *plugin) {
     struct sql_data *data = (struct sql_data *)hub_malloc_zero(sizeof(struct sql_data));
-    struct cfg_tokens *tokens = cfg_tokenize(line);
+    struct cfg_tokens *tokens = cfg_tokenize_params(line);
     char *token = cfg_token_get_first(tokens);
 
     if (!data)
@@ -300,6 +300,9 @@ static plugin_st update_user(struct plugin_handle *plugin, struct auth_info *use
         fprintf(stderr, "Unable to update user \"%s\"\n", user->nickname);
         return st_deny;
     }
+    /* No such account here. Another storage plugin may have it. */
+    if (sqlite3_changes(sql->db) == 0)
+        return st_default;
     return st_allow;
 }
 
@@ -329,6 +332,8 @@ static plugin_st delete_user(struct plugin_handle *plugin, struct auth_info *use
         fprintf(stderr, "Unable to delete user \"%s\"\n", user->nickname);
         return st_deny;
     }
+    if (sqlite3_changes(sql->db) == 0)
+        return st_default;
     return st_allow;
 }
 

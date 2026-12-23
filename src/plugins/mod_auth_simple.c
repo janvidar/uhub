@@ -67,7 +67,7 @@ static void free_acl(struct acl_data* data)
 static struct acl_data* parse_config(const char* line)
 {
 	struct acl_data* data = (struct acl_data*) hub_malloc_zero(sizeof(struct acl_data));
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	char* token = cfg_token_get_first(tokens);
 
 	if (!data)
@@ -119,7 +119,6 @@ static struct acl_data* parse_config(const char* line)
 
 static int parse_line(char* line, int line_count, void* ptr_data)
 {
-	(void) line_count;
 	struct linked_list* users = (struct linked_list*) ptr_data;
 	struct cfg_tokens* tokens = cfg_tokenize(line);
 	enum auth_credentials cred;
@@ -133,8 +132,10 @@ static int parse_line(char* line, int line_count, void* ptr_data)
 		return 0;
 	}
 
-	if (cfg_token_count(tokens) < 2)
+	/* All three: an account without a password could be used by anybody. */
+	if (cfg_token_count(tokens) < 3)
 	{
+		fprintf(stderr, "Line %d: expected \"<credentials> <nick> <password>\"\n", line_count);
 		cfg_tokens_free(tokens);
 		return -1;
 	}

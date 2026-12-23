@@ -340,9 +340,11 @@ static JSValue register_handler(JSContext* ctx, int argc, JSValueConst* argv, JS
 {
 	if (argc < 1 || !JS_IsFunction(ctx, argv[0]))
 		return JS_ThrowTypeError(ctx, "handler must be a function");
-	if (!JS_IsUndefined(*slot))
-		JS_FreeValue(ctx, *slot);
-	*slot = JS_DupValue(ctx, argv[0]);
+	{
+		JSValue old = *slot;
+		*slot = JS_DupValue(ctx, argv[0]);
+		JS_FreeValue(ctx, old);
+	}
 	return JS_UNDEFINED;
 }
 
@@ -435,6 +437,9 @@ static plugin_st js_invoke_status(struct js_script* s, JSValue cb, int argc, JSV
 	JSValue r;
 	if (JS_IsUndefined(cb))
 		return st_default;
+	/* The handler may register another in its own place, which drops the reference
+	   the script holds while it is still running. */
+	cb = JS_DupValue(s->ctx, cb);
 	js_arm_watchdog(s->owner);
 	r = JS_Call(s->ctx, cb, JS_UNDEFINED, argc, (JSValueConst*) argv);
 	js_disarm_watchdog(s->owner);
@@ -443,6 +448,7 @@ static plugin_st js_invoke_status(struct js_script* s, JSValue cb, int argc, JSV
 	else
 		st = js_to_status(s->ctx, r);
 	JS_FreeValue(s->ctx, r);
+	JS_FreeValue(s->ctx, cb);
 	return st;
 }
 
@@ -1094,7 +1100,7 @@ static void add_src(struct linked_list* srcs, enum src_kind kind, const char* va
  */
 static int parse_and_load(struct js_plugin* jp, const char* line)
 {
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	struct linked_list* global_kv = list_create();
 	struct linked_list* srcs = list_create();
 	char* token;

@@ -112,3 +112,12 @@ EXO_TEST(tokenizer_settings_8, { return test_setting("foo=", "foo", ""); });
 EXO_TEST(tokenizer_settings_9, { return test_setting("=bar", NULL, ""); });
 
 
+
+/* A plugin's parameters end with the line: '#' is part of a password or path. */
+EXO_TEST(tokenizer_params_hash_is_literal, {
+	struct cfg_tokens* tokens = cfg_tokenize_params("file=/etc/a#b pass=x#y");
+	int ok = cfg_token_count(tokens) == 2
+		&& !strcmp(cfg_token_get(tokens, 0), "file=/etc/a#b") && !strcmp(cfg_token_get(tokens, 1), "pass=x#y");
+	cfg_tokens_free(tokens);
+	return ok;
+});

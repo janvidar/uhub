@@ -85,7 +85,7 @@ static int set_message(char** message, const char* value)
 static struct joins_data* parse_config(const char* line, struct plugin_handle* plugin)
 {
 	struct joins_data* data = (struct joins_data*) hub_malloc_zero(sizeof(struct joins_data));
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	char* token = cfg_token_get_first(tokens);
 
 	if (!data)

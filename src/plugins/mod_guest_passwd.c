@@ -44,7 +44,7 @@ struct guest_passwd_data
 static struct guest_passwd_data* parse_config(const char* line, struct plugin_handle* plugin)
 {
 	struct guest_passwd_data* data = (struct guest_passwd_data*) hub_malloc_zero(sizeof(struct guest_passwd_data));
-	struct cfg_tokens* tokens = cfg_tokenize(line);
+	struct cfg_tokens* tokens = cfg_tokenize_params(line);
 	char* token = cfg_token_get_first(tokens);
 
 	if (!data)
