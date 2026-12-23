@@ -833,3 +833,32 @@ EXO_TEST(inf_his0_is_a_known_feature, {
 	user_support_add(inf_user, FOURCC('H','I','S','0'));
 	return user_flag_get(inf_user, feature_his0) != 0;
 });
+
+/* ---- updates cannot grow the stored INF without end --------------------- */
+
+/* Whether an update of 'len' bytes in one field fits a user's 'have' byte INF. */
+static int inf_update_fits(size_t have, size_t len, int max_recv_buffer)
+{
+	char* pad = (char*) hub_malloc_zero(65536);
+	struct adc_message* info = adc_msg_create("BINF AAAB NIFriend\n");
+	struct adc_message* cmd = adc_msg_create("BINF AAAB\n");
+	int ok;
+	inf_reset();
+	inf_hub->config->max_recv_buffer = max_recv_buffer;
+	memset(pad, 'x', have);
+	adc_msg_add_named_argument(info, "DE", pad);
+	memset(pad, 0, 65536);
+	memset(pad, 'y', len);
+	adc_msg_add_named_argument(cmd, "XX", pad);
+	user_set_info(inf_user, info);
+	ok = user_info_update_fits(inf_hub, inf_user, cmd);
+	adc_msg_free(info);
+	adc_msg_free(cmd);
+	hub_free(pad);
+	return ok;
+}
+
+EXO_TEST(inf_update_fits_normal,   { return inf_update_fits(500, 500, 4096) == 1; });
+EXO_TEST(inf_update_fits_largest,  { return inf_update_fits(4000, 4000, 4096) == 1; });
+EXO_TEST(inf_update_too_large,     { return inf_update_fits(5000, 4000, 4096) == 0; });
+EXO_TEST(inf_update_follows_config, { return inf_update_fits(20000, 20000, 32768) == 1; });

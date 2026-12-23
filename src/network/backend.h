@@ -100,6 +100,14 @@ extern size_t net_backend_get_num_connections();
  */
 extern size_t net_backend_get_max_connections();
 
+/**
+ * Whether a just accepted descriptor must be refused (closed by the caller)
+ * because the process is about to run out of them. A few are held back for
+ * everything that is not a client: log files, databases, outbound connections.
+ * Being able to accept and close is also what keeps the backlog drained.
+ */
+extern int net_backend_refuse_connection(int fd);
+
 extern struct timeout_queue* net_backend_get_timeout_queue();
 
 /**

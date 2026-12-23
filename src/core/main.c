@@ -80,22 +80,21 @@ static void signal_wake_callback(struct uhub_notify_handle* handle, void* ptr)
 	(void) ptr;
 }
 
+/* The signal that asked for a shutdown, for the main loop to log. */
+static volatile sig_atomic_t g_shutdown_signal = 0;
+
+/* Async-signal-safe calls only. Logging in particular is not: when the signal
+   interrupts the logger, it waits forever for a lock its own thread holds. */
 void hub_handle_signal(int sig)
 {
 	struct hub_info* hub = g_hub;
+	int err = errno;
+
+	if (!hub)
+		return;
 
 	switch (sig)
 	{
-		case SIGINT:
-			LOG_INFO("Interrupted. Shutting down...");
-			hub->status = hub_status_shutdown;
-			break;
-
-		case SIGTERM:
-			LOG_INFO("Terminated. Shutting down...");
-			hub->status = hub_status_shutdown;
-			break;
-
 		case SIGPIPE:
 			return; /* nothing to react to; do not wake the loop */
 
@@ -103,13 +102,16 @@ void hub_handle_signal(int sig)
 			hub->status = hub_status_restart;
 			break;
 
+		case SIGINT:
+		case SIGTERM:
 		default:
-			LOG_TRACE("hub_handle_signal(): caught unknown signal: %d", signal);
+			g_shutdown_signal = sig;
 			hub->status = hub_status_shutdown;
 			break;
 	}
 
 	net_notify_signal_async(g_signal_wake);
+	errno = err;
 }
 
 static int signals[] =
@@ -446,6 +448,11 @@ int main_loop()
 		}
 
 		hub_event_loop(hub);
+
+#ifndef WIN32
+		if (g_shutdown_signal)
+			LOG_INFO("%s. Shutting down...", g_shutdown_signal == SIGINT ? "Interrupted" : "Terminated");
+#endif
 
 		hub_free_variables(hub);
 		acl_shutdown(&acl);

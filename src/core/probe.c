@@ -33,6 +33,7 @@
 #include "probe.h"
 
 #define PROBE_RECV_SIZE 12
+#define PROBE_TLS_HANDSHAKE 22 /* content type of the record a ClientHello is in */
 static char probe_recvbuf[PROBE_RECV_SIZE];
 
 enum probe_protocol probe_classify(const char* buf, size_t len)
@@ -118,11 +119,33 @@ static void probe_send_tls_redirect(struct hub_probe* probe)
 	LOG_TRACE("Not TLS connection - Redirecting to %s.", addr);
 }
 
+/* Start a TLS handshake and re-probe the *decrypted* stream once it completes.
+   net_ssl_callback() drives the handshake and re-enters probe_net_event() with
+   NET_EVENT_READ when the connection is established, or NET_EVENT_ERROR when it
+   failed. This lets ADC and the HTTP metrics endpoint share a port over TLS too. */
+static void probe_start_tls(struct hub_probe* probe)
+{
+	if (!probe->hub->config->tls_enable)
+	{
+		LOG_TRACE("Probed TLS connection. TLS disabled in hub.");
+		probe_destroy(probe);
+		return;
+	}
+
+	LOG_TRACE("Probed TLS connection");
+	probe->tls = 1;
+	if (net_con_ssl_handshake(probe->connection, net_con_ssl_mode_server, probe->hub->ctx) < 0)
+	{
+		LOG_TRACE("TLS handshake negotiation failed.");
+		probe_destroy(probe);
+	}
+}
+
 static void probe_net_event(struct net_connection* con, int events, void *arg)
 {
 	(void) arg;
 	struct hub_probe* probe = (struct hub_probe*) net_con_get_ptr(con);
-	if (events == NET_EVENT_TIMEOUT)
+	if (events == NET_EVENT_TIMEOUT || (events & NET_EVENT_ERROR))
 	{
 		probe_destroy(probe);
 		return;
@@ -130,7 +153,30 @@ static void probe_net_event(struct net_connection* con, int events, void *arg)
 
 	if (events & NET_EVENT_READ)
 	{
-		int bytes = net_con_peek(con, probe_recvbuf, PROBE_RECV_SIZE);
+		int bytes;
+
+		/* Only a TLS record starts with 22, so one byte decides it, and the TLS
+		   layer waits for the rest. Peeked at, since the handshake reads it. */
+		if (!probe->tls)
+		{
+			bytes = net_con_peek(con, probe_recvbuf, 1);
+			if (bytes < 0)
+			{
+				probe_destroy(probe);
+				return;
+			}
+			if (bytes == 0)
+				return;
+			if (probe_recvbuf[0] == PROBE_TLS_HANDSHAKE)
+			{
+				probe_start_tls(probe);
+				return;
+			}
+		}
+
+		/* Taken off the socket, not peeked at: fewer than 4 bytes left there
+		   would have the backend call us over and over until more arrive. */
+		bytes = net_con_prefetch(con, probe_recvbuf, PROBE_RECV_SIZE);
 		if (bytes < 0)
 		{
 			probe_destroy(probe);
@@ -140,34 +186,6 @@ static void probe_net_event(struct net_connection* con, int events, void *arg)
 		if (bytes >= 4)
 		{
 			enum probe_protocol proto = probe_classify(probe_recvbuf, (size_t) bytes);
-
-			/* A TLS ClientHello on a not-yet-encrypted connection: start the
-			   handshake and re-probe the *decrypted* stream once it completes.
-			   net_ssl_callback() drives the handshake and re-enters us (with
-			   NET_EVENT_READ) only when the connection is established, at which
-			   point net_con_peek() returns the decrypted application bytes. This
-			   lets ADC and the HTTP metrics endpoint share a port over TLS too. */
-			if (proto == probe_protocol_tls && !probe->tls)
-			{
-				if (probe->hub->config->tls_enable)
-				{
-					LOG_TRACE("Probed TLS %d.%d connection", (int) probe_recvbuf[9], (int) probe_recvbuf[10]);
-					probe->tls = 1;
-					if (net_con_ssl_handshake(con, net_con_ssl_mode_server, probe->hub->ctx) < 0)
-					{
-						LOG_TRACE("TLS handshake negotiation failed.");
-						probe_destroy(probe);
-						return;
-					}
-					/* Handshake in flight; wait to be re-entered with the
-					   decrypted bytes. */
-					return;
-				}
-
-				LOG_TRACE("Probed TLS %d.%d connection. TLS disabled in hub.", (int) probe_recvbuf[9], (int) probe_recvbuf[10]);
-				probe_destroy(probe);
-				return;
-			}
 
 			/* "HSUP" starts a normal login; "HTCP" starts an HBRI secondary-
 			   protocol validation connection (see hbri.c). Both are ADC and
@@ -190,12 +208,9 @@ static void probe_net_event(struct net_connection* con, int events, void *arg)
 						   down (see user_destroy), not now at probe_destroy. */
 						user->counted = probe->counted;
 						probe->counted = 0;
-						/* On TLS the handshake peek (SSL_peek) already drained the
-						   socket into the SSL buffer, so epoll won't deliver a read
-						   event for the decrypted bytes we peeked. Kick the freshly
-						   installed handler once so it processes them. */
-						if (probe->tls)
-							net_con_callback(con, NET_EVENT_READ);
+						/* No read event announces the bytes we prefetched. Kick the
+						   freshly installed handler once so it processes them. */
+						net_con_callback(con, NET_EVENT_READ);
 					}
 				}
 				probe_destroy(probe);
@@ -224,11 +239,8 @@ static void probe_net_event(struct net_connection* con, int events, void *arg)
 					LOG_TRACE("Probed HTTP connection - serving metrics / redirect (%s)", ip_convert_to_string(&probe->addr));
 					metrics_handle_connection(probe->hub, probe->connection, &probe->addr);
 					probe->connection = 0;
-					/* See the ADC branch: on TLS the peeked bytes are buffered in
-					   the SSL layer and the socket is drained, so kick the metrics
-					   handler once to process the already-received request. */
-					if (probe->tls)
-						net_con_callback(con, NET_EVENT_READ);
+					/* See the ADC branch. */
+					net_con_callback(con, NET_EVENT_READ);
 					probe_destroy(probe);
 					return;
 				}

@@ -266,17 +266,24 @@ size_t get_max_send_queue_soft(struct hub_info* hub)
  */
 static int check_send_queue(struct hub_info* hub, struct hub_user* user, struct adc_message* msg)
 {
+	size_t queued = user->send_queue->size;
+
 	if (user_flag_get(user, flag_user_list))
 		return 1;
 
-	if ((user->send_queue->size + msg->length) > get_max_send_queue(hub))
+	/* What is left of the user list sent at login is not a sign of a client
+	   failing to keep up, however large the hub. */
+	user->login_backlog = MIN(user->login_backlog, queued);
+	queued -= user->login_backlog;
+
+	if ((queued + msg->length) > get_max_send_queue(hub))
 	{
 		user_flag_set(user, flag_choke);
 		LOG_WARN("send queue overflowed, disconnecting user.");
 		return -1;
 	}
 
-	if (user->send_queue->size > get_max_send_queue_soft(hub))
+	if (queued > get_max_send_queue_soft(hub))
 	{
 		user_flag_set(user, flag_choke);
 		LOG_WARN("send queue soft overflowed.");

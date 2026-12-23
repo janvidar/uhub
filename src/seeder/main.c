@@ -574,7 +574,11 @@ static void seeder_on_accept(struct net_connection* con, int events, void* arg)
 	struct seeder_context* ctx = (struct seeder_context*) arg;
 	int server_fd = net_con_get_sd(con);
 
-	(void) events;
+	if (events == NET_EVENT_TIMEOUT)
+	{
+		net_con_accept_resume(con);
+		return;
+	}
 
 	for (;;)
 	{
@@ -589,7 +593,7 @@ static void seeder_on_accept(struct net_connection* con, int events, void* arg)
 #else
 			if (net_error() != EWOULDBLOCK)
 #endif
-				LOG_ERROR("Accept error: %d %s", net_error(), strerror(net_error()));
+				net_con_accept_pause(con); /* net_accept() has logged it */
 			break;
 		}
 
@@ -598,11 +602,8 @@ static void seeder_on_accept(struct net_connection* con, int events, void* arg)
 		 * backlog even while refusing, so the kernel accept queue empties and
 		 * the listener stops re-firing.
 		 */
-		if (net_backend_get_num_connections() >= net_backend_get_max_connections() ||
-			(size_t) fd >= net_backend_get_max_connections())
+		if (net_backend_refuse_connection(fd))
 		{
-			LOG_WARN("Connection limit reached (%zu), rejecting connection.",
-				net_backend_get_max_connections());
 			net_close(fd);
 			continue;
 		}

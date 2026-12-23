@@ -563,7 +563,11 @@ static void transfer_on_accept(struct net_connection* con, int events, void* arg
 	struct fs_transfer* t = (struct fs_transfer*) arg;
 	int server_fd = net_con_get_sd(con);
 
-	(void) events;
+	if (events == NET_EVENT_TIMEOUT)
+	{
+		net_con_accept_resume(con);
+		return;
+	}
 
 	for (;;)
 	{
@@ -574,16 +578,14 @@ static void transfer_on_accept(struct net_connection* con, int events, void* arg
 		if (fd == -1)
 		{
 			if (net_error() != EWOULDBLOCK)
-				LOG_ERROR("fuse: accept error: %d %s", net_error(), strerror(net_error()));
+				net_con_accept_pause(con); /* net_accept() has logged it */
 			break;
 		}
 
 		/* Drain the backlog even while refusing, so the kernel accept queue
 		   empties and the listener stops re-firing. */
-		if (net_backend_get_num_connections() >= net_backend_get_max_connections() ||
-		    (size_t) fd >= net_backend_get_max_connections())
+		if (net_backend_refuse_connection(fd))
 		{
-			LOG_WARN("fuse: connection limit reached, rejecting connection.");
 			net_close(fd);
 			continue;
 		}

@@ -68,6 +68,30 @@ extern int net_con_is_dead(struct net_connection* con);
 extern time_t net_con_get_last_send(struct net_connection* con);
 extern time_t net_con_get_last_recv(struct net_connection* con);
 
+/**
+ * Read up to 'len' bytes (at most NET_CON_PREFETCH_MAX) off the connection and
+ * hold on to them: 'buf' gets a copy of everything held so far, and the next
+ * net_con_recv() returns those bytes first. Unlike net_con_peek() this leaves
+ * nothing behind to keep a level-triggered backend firing. No event announces
+ * the bytes held, so whoever takes over the connection must be called once.
+ *
+ * @return the number of bytes held, 0 if there are none yet, or a negative
+ *         value if the connection failed or was closed.
+ */
+extern ssize_t net_con_prefetch(struct net_connection* con, void* buf, size_t len);
+
+/**
+ * Call when net_accept() on a listener failed with something other than
+ * EWOULDBLOCK. If the process or system is out of descriptors or memory, the
+ * connection stays in the backlog and the listener would fire again at once,
+ * forever; this stops polling it for a second. The listener's callback then
+ * gets NET_EVENT_TIMEOUT and must call net_con_accept_resume().
+ *
+ * @return 1 if the listener was paused, 0 if the error was not of that kind.
+ */
+extern int net_con_accept_pause(struct net_connection* listener);
+extern void net_con_accept_resume(struct net_connection* listener);
+
 extern struct net_connection* net_con_create();
 
 /**

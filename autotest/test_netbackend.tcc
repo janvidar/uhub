@@ -264,3 +264,57 @@ EXO_TEST(netbackend_fd_reuse_before_poll, {
 
 	return reused && p3.reads >= 1;
 });
+
+/* ---- net_con_prefetch(): bytes read early are not lost or re-announced --- */
+
+EXO_TEST(netbackend_prefetch_then_recv, {
+	char buf[32];
+	if (!nb_baseline())
+		return 0;
+	if (write(nb_sv[1], "HS", 2) != 2 || net_con_prefetch(nb_con, buf, 12) != 2)
+		return 0;
+	/* Nothing new: the same two bytes, and none left on the socket. */
+	if (net_con_prefetch(nb_con, buf, 12) != 2 || net_con_peek(nb_con, buf, 1) != 0)
+		return 0;
+	if (write(nb_sv[1], "UP ADBASE rest", 14) != 14)
+		return 0;
+	if (net_con_prefetch(nb_con, buf, 12) != 12 || memcmp(buf, "HSUP ADBASE ", 12))
+		return 0;
+	/* In pieces smaller than what is held, then across into the socket. */
+	if (net_con_recv(nb_con, buf, 5) != 5 || memcmp(buf, "HSUP ", 5))
+		return 0;
+	if (net_con_recv(nb_con, buf, sizeof(buf)) != 11 || memcmp(buf, "ADBASE rest", 11))
+		return 0;
+	return net_con_recv(nb_con, buf, sizeof(buf)) == 0;
+});
+
+/* ---- net_con_accept_pause(): only when out of resources ------------------ */
+
+EXO_TEST(netbackend_accept_pause_other_errors, {
+	if (!nb_baseline())
+		return 0;
+	errno = EWOULDBLOCK;
+	if (net_con_accept_pause(nb_con))
+		return 0;
+	errno = ECONNABORTED;
+	return !net_con_accept_pause(nb_con);
+});
+
+/* Paused, a readable socket stays quiet until the timer calls; the callback
+   then resumes it (here: by hand). Leaves no timer behind. */
+EXO_TEST(netbackend_accept_pause_emfile, {
+	int quiet;
+	if (!nb_baseline())
+		return 0;
+	errno = EMFILE;
+	if (!net_con_accept_pause(nb_con) || write(nb_sv[1], "x", 1) != 1)
+		return 0;
+	nb_reset(&nb_state);
+	while (!(nb_state.events & NET_EVENT_TIMEOUT))
+		net_backend_process();
+	quiet = !(nb_state.events & NET_EVENT_READ);
+	net_con_clear_timeout(nb_con);
+	net_con_accept_resume(nb_con);
+	net_backend_process();
+	return quiet && (nb_state.events & NET_EVENT_READ);
+});

@@ -1405,8 +1405,8 @@ int link_accept(struct hub_info* hub, struct net_connection* con, struct ip_addr
 		return 1; /* ownership taken (even if we just closed it) */
 	}
 
-	/* The probe's peek (SSL_peek) drained the socket into the TLS buffer, so
-	   no read event announces the LCHA waiting there: read it now, as
+	/* The probe has read the start of the LCHA off the connection already, so
+	   no read event announces it: read it now, as
 	   probe.c does for an ADC or HTTP connection. */
 	net_con_callback(con, NET_EVENT_READ);
 	return 1;
@@ -1496,14 +1496,22 @@ static void link_uds_on_accept(struct net_connection* con, int event, void* arg)
 	struct hub_info* hub = (struct hub_info*) arg;
 	struct ip_addr_encap dummy;
 	int server_fd = net_con_get_sd(con);
-	(void) event;
+
+	if (event == NET_EVENT_TIMEOUT)
+	{
+		net_con_accept_resume(con);
+		return;
+	}
 
 	memset(&dummy, 0, sizeof(dummy));
 	for (;;)
 	{
 		int fd = net_accept(server_fd, &dummy);
 		if (fd == -1)
-			break; /* drained (EWOULDBLOCK) or error */
+		{
+			net_con_accept_pause(con); /* no-op when merely drained */
+			break;
+		}
 		link_attach_fd(hub, fd, 0, "unix-socket", NULL);
 	}
 }

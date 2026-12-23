@@ -225,6 +225,30 @@ size_t net_backend_get_max_connections()
 	return g_backend->common.max;
 }
 
+/* Descriptors held back from clients, and seconds between log lines. */
+#define NET_RESERVED_SOCKETS 32
+#define NET_REFUSE_LOG_INTERVAL 10
+
+int net_backend_refuse_connection(int fd)
+{
+	static time_t last_logged = 0;
+	size_t max = g_backend->common.max;
+	size_t limit = max - MIN((size_t) NET_RESERVED_SOCKETS, max / 4);
+	time_t now;
+
+	if (g_backend->common.num < limit && (size_t) fd < limit)
+		return 0;
+
+	/* One line per refused connection would let a flood fill the disk. */
+	now = time(0);
+	if (now < last_logged || now - last_logged >= NET_REFUSE_LOG_INTERVAL)
+	{
+		last_logged = now;
+		LOG_WARN("Connection limit reached (%zu), rejecting connections.", limit);
+	}
+	return 1;
+}
+
 
 void net_con_initialize(struct net_connection* con, int sd, net_connection_cb callback, const void* ptr, int events)
 {

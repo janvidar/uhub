@@ -140,6 +140,7 @@ struct hub_user
 	struct hub_link *origin_link;	   /** NULL for a local user; the owning link for a remote user learned over federation. */
 	struct ioq_recv *recv_queue;
 	struct ioq_send *send_queue;
+	size_t login_backlog;			   /** Bytes of the user list sent at login that may still be in send_queue; not held against the send queue limits. */
 	struct net_connection *connection; /** Connection data (NULL for remote users) */
 	struct hub_user_limits limits;	   /** Data used for limitation */
 	enum user_quit_reason quit_reason; /** Quit reason (see user_quit_reason) */
@@ -222,6 +223,13 @@ extern void user_destroy(struct hub_user *user);
  *
  * @param info new inf message (can be NULL)
  */
+/**
+ * Whether merging 'cmd' into the user's INF keeps it within bounds. Fields are
+ * only ever added or replaced by updates, so without a limit one user could
+ * grow the user list sent to everybody else without end.
+ */
+extern int user_info_update_fits(const struct hub_info* hub, const struct hub_user* user, const struct adc_message* cmd);
+
 extern void user_set_info(struct hub_user *user, struct adc_message *info);
 
 /**

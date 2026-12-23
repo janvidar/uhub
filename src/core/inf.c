@@ -23,6 +23,7 @@
 #include "util/misc.h"
 #include "util/tiger.h"
 #include "adc/message.h"
+#include "adc/sid.h"
 #include "core/auth.h"
 #include "core/config.h"
 #include "core/eventid.h"
@@ -1320,6 +1321,14 @@ int hub_handle_info(struct hub_info* hub, struct hub_user* user, const struct ad
 		/* These must not be allowed updated, let's remove them! */
 		adc_msg_remove_named_argument(cmd, ADC_INF_FLAG_PRIVATE_ID);
 		adc_msg_remove_named_argument(cmd, ADC_INF_FLAG_CLIENT_ID);
+
+		/* Before anything in the update takes effect: ignore all of it or none. */
+		if (!user_info_update_fits(hub, user, cmd))
+		{
+			LOG_DEBUG("Ignoring an INF update from %s: the INF would grow too large", sid_to_string(user->id.sid));
+			adc_msg_free(cmd);
+			return 0;
+		}
 
 		/*
 		 * Post-login nick changes are disabled by default: the NI is stripped so

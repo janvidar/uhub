@@ -192,12 +192,17 @@ void net_event(struct net_connection* con, int event, void *arg)
 
 void net_on_accept(struct net_connection* con, int event, void *arg)
 {
-	(void) event;
 	struct hub_info* hub = (struct hub_info*) arg;
 	struct hub_probe* probe = 0;
 	struct ip_addr_encap ipaddr;
 	int server_fd = net_con_get_sd(con);
 	plugin_st status;
+
+	if (event == NET_EVENT_TIMEOUT)
+	{
+		net_con_accept_resume(con);
+		return;
+	}
 
 	for (;;)
 	{
@@ -214,7 +219,8 @@ void net_on_accept(struct net_connection* con, int event, void *arg)
 			}
 			else
 			{
-				LOG_ERROR("Accept error: %d %s", net_error(), strerror(net_error()));
+				/* net_accept() has logged it */
+				net_con_accept_pause(con);
 				break;
 			}
 		}
@@ -222,17 +228,13 @@ void net_on_accept(struct net_connection* con, int event, void *arg)
 		/*
 		 * Enforce a hard ceiling on concurrently tracked connections. This
 		 * bounds fd/memory consumption from a flood of (pre-login) connections,
-		 * and keeps the descriptor within range of the backend's conns[] table:
-		 * net_accept() can hand back an fd >= the table size when the soft fd
-		 * limit (RLIMIT_NOFILE) has been raised above the table capacity, which
-		 * would otherwise be an out-of-bounds index in the backend. Reject and
-		 * close the socket in either case. We continue draining the backlog so
-		 * the kernel accept queue empties and the listener stops re-firing.
+		 * keeps a few descriptors free for the hub itself, and keeps the
+		 * descriptor within range of the backend's conns[] table. We continue
+		 * draining the backlog so the kernel accept queue empties and the
+		 * listener stops re-firing.
 		 */
-		if (net_backend_get_num_connections() >= net_backend_get_max_connections() ||
-		    (size_t) fd >= net_backend_get_max_connections())
+		if (net_backend_refuse_connection(fd))
 		{
-			LOG_WARN("Connection limit reached (%zu), rejecting connection.", net_backend_get_max_connections());
 			net_close(fd);
 			continue;
 		}

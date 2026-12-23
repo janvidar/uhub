@@ -206,8 +206,25 @@ Security:
 - #140: uhub-seeder honoured a board withdrawal for whatever it cached under
   the hash, so a poster could delete chat images or uploads; only a post
   document is removed now. Not in any release.
+- Running out of file descriptors made the hub (and uhub-seeder) spin and log
+  without end, so anyone able to open enough connections could fill the disk.
+  The open file limit is now raised to its hard limit at startup, some
+  descriptors are kept back from clients, and the listener pauses when there
+  are none left.
+- A user's INF could grow without limit through updates, until new users were
+  dropped for not reading the user list fast enough. It is now capped at 8 KB
+  (or twice max_recv_buffer), and the user list sent at login no longer counts
+  against the send queue limits.
+- A connection that sent one to three bytes, or whose TLS handshake failed,
+  kept the hub at full CPU until it timed out. uhub-seeder did the same for a
+  partial TLS handshake.
 
 Fixes:
+- SIGTERM or SIGINT arriving while the hub was writing to its log could hang it
+  for good: the signal handler logged as well.
+- A client whose first line reached the hub split over several TLS records was
+  never answered.
+- Every connection that timed out leaked a few bytes.
 - Hub links: a chat line over about 1000 bytes, which any user could send, made
   the receiving hub drop the link. Links now carry anything a client can send.
   A burst the peer's socket did not take at once, such as a large roster, was

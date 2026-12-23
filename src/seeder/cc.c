@@ -1672,9 +1672,12 @@ static int cc_probe_event(struct seed_cc_connection* b, struct net_connection* c
 	switch (seed_cc_probe_classify(peeked, (size_t) bytes))
 	{
 		case SEED_CC_PROBE_MORE:
-			/* Both backends are level triggered, so the unread bytes bring us
-			   straight back once more of them arrive. */
-			return 0;
+			if (bytes == 0)
+				return 0;
+			/* The start of a TLS record. The handshake waits for the rest;
+			   leaving it unread for another look here would have the level
+			   triggered backend call us over and over until it arrives. */
+			break;
 
 		case SEED_CC_PROBE_PLAIN:
 			b->probing = 0;
@@ -1688,10 +1691,7 @@ static int cc_probe_event(struct seed_cc_connection* b, struct net_connection* c
 	b->probing = 0;
 	b->use_tls = 1;
 
-	/* The version in the ClientHello record, which is what an old client leads
-	   with; what the handshake actually settles on is logged by the TLS layer. */
-	LOG_INFO("seed_cc[%s] the peer offered TLS (record version %d.%d); starting the handshake",
-		cc_tag(b), (int) (unsigned char) peeked[9], (int) (unsigned char) peeked[10]);
+	LOG_INFO("seed_cc[%s] the peer offered TLS; starting the handshake", cc_tag(b));
 
 	handshake = net_con_ssl_handshake(con, net_con_ssl_mode_server, b->policy->ssl_ctx);
 	if (handshake < 0)

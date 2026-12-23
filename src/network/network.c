@@ -84,7 +84,20 @@ size_t net_get_max_sockets()
 	struct rlimit limits;
 	if (getrlimit(RLIMIT_NOFILE, &limits) == 0)
 	{
-		return MIN(limits.rlim_max, 65536);
+		/* accept() fails at the soft limit, so that is the one that counts.
+		   Raise it as far as we may, and report what we actually got. */
+		rlim_t want = MIN(limits.rlim_max, (rlim_t) 65536);
+		if (limits.rlim_cur < want)
+		{
+			struct rlimit raised = limits;
+			raised.rlim_cur = want;
+			if (setrlimit(RLIMIT_NOFILE, &raised) == 0)
+				limits.rlim_cur = want;
+			else
+				LOG_WARN("Unable to raise the open file limit from %lu to %lu: %s",
+					(unsigned long) limits.rlim_cur, (unsigned long) want, strerror(errno));
+		}
+		return (size_t) MIN(limits.rlim_cur, (rlim_t) 65536);
 	}
 	LOG_ERROR("getrlimit() failed");
 	return 1024;
@@ -457,9 +470,14 @@ int net_accept(int fd, struct ip_addr_encap* ipaddr)
 				break;
 #endif
 			default:
+			{
+				/* Callers look at the error, so logging must not disturb it. */
+				int err = errno;
 				net_error_out(fd, "net_accept");
 				net_stats_add_error();
+				errno = err;
 				return -1;
+			}
 		}
 	}
 	else

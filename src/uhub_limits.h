@@ -106,6 +106,10 @@
 #define RECONNECT_TIME_TEMP_BAN 600
 
 #define MAX_RECV_BUF 65535
+
+/* How large a user's INF may grow through updates (or twice max_recv_buffer, if
+   that is more). Everyone who logs in is sent all of them. */
+#define MAX_INF_SIZE 8192
 #define MAX_SEND_BUF 65535
 
 #endif /* HAVE_UHUB_LIMITS_H */
