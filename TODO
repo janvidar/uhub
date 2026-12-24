@@ -1,7 +1,7 @@
 # uhub — outstanding work
 
-State: 0.8.x-stable is 0.8.3 in CMakeLists.txt, build.zig and build.zig.zon:
-0.8.2 plus the security fixes for UHUB-2026-012 and -013. master continues
+State: 0.8.x-stable is 0.8.4 in CMakeLists.txt, build.zig and build.zig.zon:
+0.8.3 plus the security fixes for UHUB-2026-014 to -021. master continues
 towards the next feature release.
 
 ## HBRI

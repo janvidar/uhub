@@ -1,7 +1,8 @@
 0.8.4:
-A security release, for hubs that stay on 0.8.x. No new options, and the plugin
-API and link protocol are unchanged: nodes of a linked hub can be upgraded one
-at a time.
+A security release, for hubs that stay on 0.8.x. See doc/advisories/ on the
+security-advisories branch for UHUB-2026-014 to -021. No new options, and the
+plugin API and link protocol are unchanged: nodes of a linked hub can be
+upgraded one at a time.
 
 Check before upgrading:
 - mod_auth_simple: the hub refuses to start if the account file is missing or
@@ -12,34 +13,38 @@ Check before upgrading:
   run 0.8.4. Until then they still make the older end drop the link.
 
 Security, denial of service:
-- Running out of file descriptors, a half-sent first line or a stalled TLS
-  handshake made the hub use all of a CPU core, and could fill the disk with
-  log lines.
-- A client could grow its INF without limit through updates, until nobody else
-  could log in. It is now limited, and the user list sent at login no longer
-  counts against the send queue limits.
-- A message with a very long feature list could occupy the hub for seconds.
-- SIGTERM and SIGINT could hang the hub if they arrived while it was logging.
-- Metrics requests did not count against max_connections_per_ip, which now
-  counts an IPv6 /64 network as one address.
-- kqueue (BSD, macOS): the list of changed descriptors could overflow.
+- UHUB-2026-014: running out of file descriptors, a half-sent first line or a
+  stalled TLS handshake made the hub use all of a CPU core, and could fill the
+  disk with log lines. No login needed. Affects all releases up to 0.8.3.
+- UHUB-2026-015: a client could grow its INF without limit through updates,
+  until nobody else could log in. It is now limited, and the user list sent at
+  login no longer counts against the send queue limits. A message with a very
+  long feature list could occupy the hub for seconds.
+- UHUB-2026-021: SIGTERM and SIGINT could hang the hub if they arrived while it
+  was logging.
+- UHUB-2026-021: metrics requests did not count against max_connections_per_ip,
+  which now counts an IPv6 /64 network as one address.
+- UHUB-2026-019: kqueue (BSD, macOS): the list of changed descriptors could
+  overflow.
 
 Security, access control:
-- Plugins, !mute and chat_is_privileged now apply to every form of chat (also
-  FMSG) and of connection requests (also ECTM, ERCM, NAT and RNT). What only a
-  hub may send is no longer relayed between users.
-- mod_no_guest_downloads did not stop reverse connections (#137).
-- users.conf and other line-based files were only read up to 64 KiB, so bans
-  and accounts after that were ignored.
-- Accounts and bans that cannot be looked up, because the database is locked
-  or damaged, refuse the login instead of letting it pass (#139).
-- Where a plugin allows changes of nick, a user could change to a registered,
-  restricted or banned one (#143).
+- UHUB-2026-016: plugins, !mute and chat_is_privileged now apply to every form
+  of chat (also FMSG) and of connection requests (also ECTM, ERCM, NAT and
+  RNT). What only a hub may send is no longer relayed between users.
+  mod_no_guest_downloads did not stop reverse connections (#137).
+- UHUB-2026-017: users.conf and other line-based files were only read up to
+  64 KiB, so bans and accounts after that were ignored. Accounts and bans that
+  cannot be looked up, because the database is locked or damaged, refuse the
+  login instead of letting it pass (#139).
+- UHUB-2026-018: where a plugin allows changes of nick, a user could change to
+  a registered, restricted or banned one (#143).
+- UHUB-2026-020: with several workers, another local user could prepare the
+  socket directory.
+- UHUB-2026-021: the password challenge could repeat, so a recorded answer
+  could be reused. A chat message with line breaks could forge lines in the
+  chat history. New databases are readable by the hub's user only, new log
+  files not by all.
 - Nicks that differ only in case are now the same nick.
-- The password challenge could repeat, so a recorded answer could be reused.
-- A chat message with line breaks could forge lines in the chat history.
-- Several workers: another local user could prepare the socket directory.
-- New databases are readable by the hub's user only, new log files not by all.
 
 Fixes:
 - Chat text starting with a flag name, such as "RT" or "TS", got lost (#144).
