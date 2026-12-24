@@ -297,6 +297,8 @@ Fixes:
 - Over TLS, the hub, uhub-seeder and uhub-fuse lost the start of a line when
   the rest of it came in a TLS record that arrived in pieces; a client could
   fail to log in because of it.
+- "flood_ctl_interval = 0", documented to turn flood control off, stopped the
+  hub from starting.
 - Every connection that timed out leaked a few bytes.
 - Hub links: a chat line over about 1000 bytes, which any user could send, made
   the receiving hub drop the link. Links now carry anything a client can send.

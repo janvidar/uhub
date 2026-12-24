@@ -179,6 +179,15 @@ EXO_TEST(cfg_min_search_default, {
 
 EXO_TEST(cfg_min_search_range, { return cfg_expect("limit_min_search = 256\n", -1); }); /* max is 255 */
 
+/* 0 turns all flood control off, so the range check must let it through. */
+EXO_TEST(cfg_flood_interval_off, {
+	struct hub_config c;
+	int ok = cfg_read("flood_ctl_interval = 0\n", &c) == 0 && c.flood_ctl_interval == 0;
+	free_config(&c);
+	return ok;
+});
+EXO_TEST(cfg_flood_interval_range, { return cfg_expect("flood_ctl_interval = 61\n", -1); }); /* max is 60 */
+
 /*
  * String value validation: options carrying a <check regexp=...> in config.xml
  * are matched against an anchored POSIX ERE in apply_string(). A value that

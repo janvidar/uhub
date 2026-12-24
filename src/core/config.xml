@@ -768,7 +768,7 @@
 	</option>
 
 	<option name="flood_ctl_interval" type="int" default="5">
-		<check min="1" max="60" />
+		<check min="0" max="60" />
 		<short>Time interval in seconds for flood control check.</short>
 		<description><![CDATA[
 			This is the time interval that will be used for all flood control calculations.
