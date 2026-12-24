@@ -146,6 +146,35 @@ mod_users handing out unrestricted bot levels (#132; never in a release).
 Without a rebuild: leave `reg_server_url` empty, and run links only over a
 network you trust.
 
+## 0.8.4 (resource limits and access checks)
+
+| Issue | 0.4.1 – 0.5.x | 0.6.x | 0.7.x | 0.8.0 – 0.8.3 | Fixed in |
+|-------|:-------------:|:-----:|:-----:|:-------------:|----------|
+| UHUB-2026-014 — CPU use before login | affected | affected | affected | affected | 0.8.4 |
+| UHUB-2026-015 — INF and feature lists | in part | affected | affected | affected | 0.8.4 |
+| UHUB-2026-016 — message forms that skip policy | affected | affected | affected | affected | 0.8.4 |
+| UHUB-2026-017 — unreadable bans and accounts | affected | affected | affected | affected | 0.8.4 |
+| UHUB-2026-018 — change of nick | not affected | not affected | not affected | affected | 0.8.4 |
+| UHUB-2026-019 — kqueue overflow | affected | affected | affected | affected | 0.8.4 |
+| UHUB-2026-020 — worker socket directory | not affected | not affected | affected | affected | 0.8.4 |
+| UHUB-2026-021 — smaller issues | in part | in part | affected | affected | 0.8.4 |
+
+Six commits on 0.8.x-stable, which apply to 0.8.3 in this order. Each covers
+more than one advisory:
+
+- `ca4f112`: UHUB-2026-014, -019, and the metrics part of -021
+- `96b20c8`: no advisory; linked hubs drop the link on a long chat line
+- `3074bb1`: UHUB-2026-020, and the signal part of -021
+- `13b3588`: UHUB-2026-015 and -016
+- `054088f`: UHUB-2026-017, -018, and the challenge part of -021
+- `31720b1`: the chat history and file permission parts of UHUB-2026-021
+
+They were written for 0.8.3, and an older base needs them adapted. Take
+UHUB-2026-014 first: it needs no login. No option, plugin API or link protocol
+changes, so linked hubs can be upgraded one at a time.
+
+Not fixed in 0.8.4, as with 0.8.3: #133 and #135, see above.
+
 ## Exclusive authentication (all releases <= 0.8.0)
 
 UHUB-2026-008 is not specific to linking: the refusal-becomes-guest collapse

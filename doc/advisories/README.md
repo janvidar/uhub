@@ -17,6 +17,14 @@ Remotely-triggerable security issues, indexed by advisory ID.
 | [UHUB-2026-011](UHUB-2026-011.md) | NULL dereference when a client is disconnected by its own message | Medium | <= 0.8.1 | 0.8.2 |
 | [UHUB-2026-012](UHUB-2026-012.md) | Any client can send messages as the hub itself (issue #131) | Medium | <= 0.8.2 | 0.8.3 |
 | [UHUB-2026-013](UHUB-2026-013.md) | `!kick`, `!redirect` and `!ban` ignore rank (issue #134) | Low | 0.3.0 – 0.8.2 | 0.8.3 |
+| [UHUB-2026-014](UHUB-2026-014.md) | Connections that never log in can take all of the hub's CPU | High | <= 0.8.3 | 0.8.4 |
+| [UHUB-2026-015](UHUB-2026-015.md) | Oversized INF and feature lists lock out logins or stall the hub | High | <= 0.8.3 | 0.8.4 |
+| [UHUB-2026-016](UHUB-2026-016.md) | Chat and connection policies do not apply to every form of message (issue #137) | Medium | <= 0.8.3 | 0.8.4 |
+| [UHUB-2026-017](UHUB-2026-017.md) | Bans and accounts that cannot be read are treated as absent (issue #139) | Medium | <= 0.8.3 | 0.8.4 |
+| [UHUB-2026-018](UHUB-2026-018.md) | A change of nick skips the ban and account checks (issue #143) | Medium | 0.8.0 – 0.8.3, with a plugin that allows it | 0.8.4 |
+| [UHUB-2026-019](UHUB-2026-019.md) | Heap overflow in the kqueue backend | Medium | <= 0.8.3, BSD and macOS | 0.8.4 |
+| [UHUB-2026-020](UHUB-2026-020.md) | Another local user can prepare the worker socket directory | Medium | 0.7.0 – 0.8.3, several workers | 0.8.4 |
+| [UHUB-2026-021](UHUB-2026-021.md) | Smaller issues fixed in 0.8.4 | Low | <= 0.8.3 | 0.8.4 |
 
 See [BACKPORT.md](BACKPORT.md) for per-release exposure (incl. Debian's 0.4.1)
 and downstream cherry-pick guidance.
