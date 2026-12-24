@@ -7,8 +7,9 @@ exposed to and what to cherry-pick.
 ## TL;DR
 
 - The clean fix is to ship **0.6.0 or later** (fixes the RCE and all the parser
-  memory-safety bugs), and ideally **0.6.1** once released (adds the
-  resource-exhaustion mitigations, UHUB-2026-003).
+  memory-safety bugs), and ideally the latest release: 0.7.0 adds the
+  resource-exhaustion mitigations (UHUB-2026-003), and 0.8.1 to 0.8.4 fix the
+  issues listed further down.
 - **0.4.1 → 0.5.0 is not a security upgrade.** It fixes several DoS bugs but
   *introduces* the user-agent RCE (UHUB-2026-004) and leaves the unauthenticated
   parser OOB reads in place. Do not treat the jump to 0.5.0 as remediation.
@@ -22,7 +23,7 @@ exposed to and what to cherry-pick.
 | UHUB-2026-001 — unauth `adc_msg_parse()` OOB read (#85) | affected | affected | 0.6.0 |
 | UHUB-2026-002 — parser/login memory-safety crashes | affected | affected | 0.6.0 |
 | UHUB-2026-004 — user-agent heap write (RCE candidate) | **not affected** | **affected** | 0.6.0 |
-| UHUB-2026-003 — resource-exhaustion DoS | affected | affected | pending 0.6.1 |
+| UHUB-2026-003 — resource-exhaustion DoS | affected | affected | 0.7.0 |
 | TLS-mismatch assert → hub shutdown (`76ff2a1`) | affected | fixed | 0.5.0 |
 | SSL poll infinite loop (`0426cb5`) | affected | fixed | 0.5.0 |
 | Timer infinite loop, #198 (`550740f`) | affected | fixed | 0.5.0 |
@@ -62,7 +63,7 @@ Cherry-pick these four to clear the RCE and the unauthenticated parser bugs:
 | see 002 table | UHUB-2026-002 | remaining parser/SID memory-safety fixes (`12b653a`, `4ac65cd`, `061271a`, `438b102`, `d1c1315`, `c533661`, `5e14745`, `4a7bc70`, `fe45404`) |
 
 For DoS-in-depth, also backport the UHUB-2026-003 commits (`d5314a2`,
-`283e3ad`, `1471dab`, `ffd6070`) — these are not yet in any tagged release.
+`283e3ad`, `1471dab`, `ffd6070`), first released in 0.7.0.
 
 A pure 0.4.1 base does **not** need `7782f7d` (its UA code is already safe), but
 **does** need everything else in this table.
