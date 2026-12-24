@@ -228,6 +228,9 @@ EXO_TEST(netbackend_fd_reuse_before_poll, {
 
 EXO_TEST(netbackend_prefetch_then_recv, {
 	char buf[32];
+	/* kqueue spends one poll on the close in the case before this one, which
+	   can leave the byte written there unread. */
+	while (net_con_recv(nb_con, buf, sizeof(buf)) > 0) { }
 	if (write(nb_sv[1], "HS", 2) != 2 || net_con_prefetch(nb_con, buf, 12) != 2)
 		return 0;
 	/* Nothing new: the same two bytes, and none left on the socket. */
