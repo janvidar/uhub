@@ -31,12 +31,17 @@
 
 static struct hub_info* ne_hub = 0;
 
-/* The part of hub_event_dispatcher() that frees users. */
+/* The parts of hub_event_dispatcher() that unlink and free users. */
 static void ne_dispatch(void* data, struct event_data* ev)
 {
 	struct hub_info* hub = (struct hub_info*) data;
 	struct hub_user* user = (struct hub_user*) ev->ptr;
-	if (ev->id == UHUB_EVENT_USER_DESTROY)
+	if (ev->id == UHUB_EVENT_USER_QUIT)
+	{
+		uman_remove(hub->users, user);
+		hub_schedule_destroy_user(hub, user);
+	}
+	else if (ev->id == UHUB_EVENT_USER_DESTROY)
 	{
 		route_clear_dirty(hub, user);
 		user_destroy(user);
