@@ -282,6 +282,10 @@ static int ar_start(void)
 	ar_client = ADC_client_create("rostertest", "", NULL);
 	ADC_client_set_callback(ar_client, ar_callback);
 
+	/* Timers count from the loop's last turn. After a slow test that is long ago,
+	   and the connect would time out at once. */
+	ar_turn();
+
 	snprintf(url, sizeof(url), "adc://127.0.0.1:%u", (unsigned) ar_port);
 	if (!ADC_client_connect(ar_client, url))
 		return 0;

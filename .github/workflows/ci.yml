@@ -72,6 +72,7 @@ jobs:
   macos:
     name: macos (${{ matrix.tls }}, kqueue + select)
     runs-on: macos-latest
+    timeout-minutes: 30   # a hung test would otherwise run into GitHub's 6 hours
     strategy:
       fail-fast: false
       matrix:
@@ -276,6 +277,7 @@ jobs:
   macos-asan:
     name: macos asan+ubsan (kqueue)
     runs-on: macos-latest
+    timeout-minutes: 30   # a hung test would otherwise run into GitHub's 6 hours
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:

@@ -280,6 +280,10 @@ static int tt_deliver_start(int peer, const char* name, size_t size)
 	tt_fds[peer] = fd;
 	if (tt_ctm_to != (sid_t) peer || connect(fd, (struct sockaddr*) &addr, sizeof(addr)) != 0)
 		return 0;
+	/* macOS ignores MSG_DONTWAIT in send(), and a send that blocks here waits
+	   for the loop this same thread runs. */
+	if (net_set_nonblocking(fd, 1) == -1)
+		return 0;
 	tt_cid(peer, cid);
 	if (!tt_put(fd, "CSUP ADBASE ADTIGR\n", 19) || !tt_expect(fd, "CSUP ") || !tt_expect(fd, "CINF "))
 		return 0;
