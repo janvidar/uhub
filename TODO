@@ -1,10 +1,11 @@
 # uhub — outstanding work
 
 State: master is 0.9.0 in CMakeLists.txt, build.zig and build.zig.zon (not yet
-tagged): TLS required by default, key-pinned hub links, uhub-seeder, uhub-fuse
-and BBS0. After the tag, master goes to the next version with the "dev" label
-(doc/release.txt). 0.8.3 (0.8.2 plus UHUB-2026-012 and -013) is prepared on the
-0.8.x-stable branch.
+tagged): TLS required by default, post-quantum key exchange, key-pinned hub
+links, uhub-seeder, uhub-fuse and BBS0. After the tag, master goes to the next
+version with the "dev" label (doc/release.txt). 0.8.4 is the latest release, from
+the 0.8.x-stable branch. The post-quantum work is not going to be backported
+there.
 
 ## HBRI
 - A failed or lost ITCP challenge is not retried within a session; the client
@@ -60,6 +61,17 @@ Phase 3 -- remove the off switches:
 - Integration tests move to TLS; unit tests of internal APIs may keep plain
   socketpairs.
 - Docs and packaging: doc/uhub.conf, README, uhub.spec, uhub.ebuild.
+
+Post-quantum TLS:
+- tls_ml_dsa is off by default because the hub's address holds one keyprint, and
+  clients remember one. A client that supports ML-DSA is given the other
+  certificate and refuses the hub; QuickDC reports a possible attack. It can
+  become the default once clients accept one keyprint per type of certificate,
+  QuickDC first.
+- uhub-seeder, uhub-fuse and the other client tools use the TLS library's default
+  groups, not tls_groups, and ask hubs for the classical certificate.
+- LibreSSL has no ML-DSA, and the version that "zig build" bundles (4.0.0) has no
+  post-quantum key exchange either. The binary packages use OpenSSL 3.5.
 
 TLS versions: 1.2 is the default floor (tls_version, configurable to 1.3), and
 TLS 1.3 is always offered -- openssl.c sets a minimum version only. Keep it so.
