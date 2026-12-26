@@ -1,5 +1,6 @@
 #include "system.h"
 #include "network/tls.h"
+#include "network/timeout.h"
 #include "testutil_net.h"
 #include "network/network.h"
 #include "network/connection.h"
@@ -369,6 +370,29 @@ done:
 	return ok;
 });
 
+static void tls_settle_cb(struct timeout_evt* evt)
+{
+	*(int*) evt->ptr = 1;
+}
+
+/* Run the loop for at least a second. The first timer may be due at once, if the
+   loop has not turned for a while; the second counts from a current clock. */
+static void tls_settle(void)
+{
+	struct timeout_evt evt;
+	int fired;
+	int seconds;
+
+	for (seconds = 1; seconds <= 2; seconds++)
+	{
+		fired = 0;
+		timeout_evt_initialize(&evt, tls_settle_cb, &fired);
+		timeout_queue_insert(net_backend_get_timeout_queue(), &evt, seconds);
+		while (!fired)
+			net_backend_process();
+	}
+}
+
 /*
  * A peer that takes the connection and then says nothing. The handshake waits
  * for it to speak, so the loop must sleep: watching for the socket to become
@@ -386,6 +410,8 @@ static int tls_silent_peer_wakeups(enum net_con_ssl_mode mode)
 	if (!ctx || socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
 		return -1;
 	net_set_nonblocking(fds[0], 1);
+	/* Other files' DNS lookups each left a wakeup, if nothing ran the loop since. */
+	tls_settle();
 	net_con_initialize(con, fds[0], tls_hs_cb, &ep, NET_EVENT_READ | NET_EVENT_WRITE);
 	net_con_set_timeout(con, 1);
 	if (net_con_ssl_handshake(con, mode, ctx) != 0)

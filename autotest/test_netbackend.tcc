@@ -123,6 +123,7 @@ EXO_TEST(netbackend_read_fires, {
  * cannot block: a buggy backend reports READ-only and fails here instead.
  */
 EXO_TEST(netbackend_update_adds_write, {
+	int ok;
 	if (!nb_baseline())
 		return 0;
 	nb_reset(&nb_state);
@@ -133,7 +134,10 @@ EXO_TEST(netbackend_update_adds_write, {
 		return 0;
 
 	net_backend_process();
-	return (nb_state.events & NET_EVENT_READ) && (nb_state.events & NET_EVENT_WRITE);
+	ok = (nb_state.events & NET_EVENT_READ) && (nb_state.events & NET_EVENT_WRITE);
+	/* The socket is always writable: left on, WRITE would keep the loop awake
+	   in whichever file's test runs next. */
+	return nb_baseline() && ok;
 });
 
 /*
