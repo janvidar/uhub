@@ -110,6 +110,14 @@ extern size_t uhub_strlcpy(char* dst, const char* src, size_t dstsize);
 extern int uhub_mkdir(const char* path, mode_t mode);
 
 /**
+ * Rename a file, replacing the target if it exists, as rename(2) does. The
+ * Windows CRT rename() refuses to replace a file.
+ *
+ * @return 0 on success, -1 with errno set on failure.
+ */
+extern int uhub_rename(const char* from, const char* to);
+
+/**
  * Create an empty file with the given mode, whatever the umask would have
  * allowed on top of it, for a library to open that offers no say in the mode.
  * SQLite takes an empty file for a new database, and gives the journals next to

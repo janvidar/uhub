@@ -736,7 +736,7 @@ static void seeder_advertise_support(struct seeder_context* ctx)
 		 * dual-stack listener leaves the seeder undialled by every IPv4 client,
 		 * which on most hubs is all of them.
 		 */
-		if (sd >= 0 && getsockopt(sd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, &len) == 0 && !v6only)
+		if (sd >= 0 && getsockopt(sd, IPPROTO_IPV6, IPV6_V6ONLY, (void*) &v6only, &len) == 0 && !v6only)
 			families = "TCP4,TCP6";
 		else
 			families = "TCP6";

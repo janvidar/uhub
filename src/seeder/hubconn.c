@@ -1208,7 +1208,7 @@ int seed_hub_pid_load(const char* cache_dir, char* pid)
 
 	/* The directory is the cache's to create, but the PID is needed before the
 	   cache is necessarily open, so make sure there is somewhere to put it. */
-	mkdir(cache_dir, S_IRWXU);
+	uhub_mkdir(cache_dir, S_IRWXU);
 
 	if (!seed_hub_pid_write(path, pid))
 	{

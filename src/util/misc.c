@@ -37,6 +37,24 @@ int uhub_mkdir(const char* path, mode_t mode)
 #endif
 }
 
+int uhub_rename(const char* from, const char* to)
+{
+#ifdef WIN32
+	if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+		return 0;
+	switch (GetLastError())
+	{
+		case ERROR_FILE_NOT_FOUND:
+		case ERROR_PATH_NOT_FOUND: errno = ENOENT; break;
+		case ERROR_DISK_FULL:      errno = ENOSPC; break;
+		default:                   errno = EACCES; break;
+	}
+	return -1;
+#else
+	return rename(from, to);
+#endif
+}
+
 void file_create_private(const char* path, mode_t mode)
 {
 #ifdef WIN32

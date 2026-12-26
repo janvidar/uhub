@@ -62,6 +62,11 @@ Phase 3 -- remove the off switches:
   socketpairs.
 - Docs and packaging: doc/uhub.conf, README, uhub.spec, uhub.ebuild.
 
+uhub-seeder:
+- It closes the connection after each file request. QuickDC asks for a file over
+  1 MiB in several, and stops after the first: seen with a 1.5 MB image, where it
+  did not ask again within 12 seconds. seed_max_file_size is 2 MB by default.
+
 Post-quantum TLS:
 - tls_ml_dsa is off by default because the hub's address holds one keyprint, and
   clients remember one. A client that supports ML-DSA is given the other

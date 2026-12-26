@@ -82,6 +82,10 @@ int net_backend_poll_select(struct net_backend* data, int ms)
 		{
 			if (con->flags & NET_EVENT_READ)  FD_SET(UHUB_SD(con), &backend->rfds);
 			if (con->flags & NET_EVENT_WRITE) FD_SET(UHUB_SD(con), &backend->wfds);
+#ifdef WINSOCK
+			/* Winsock reports a failed connect here, not as writable. */
+			if (con->flags & NET_EVENT_WRITE) FD_SET(UHUB_SD(con), &backend->xfds);
+#endif
 			found++;
 			backend->maxfd = con->sd;
 		}
@@ -121,6 +125,9 @@ void net_backend_process_select(struct net_backend* data, int res)
 			int ev = 0;
 			if (FD_ISSET(UHUB_SD(con), &backend->rfds)) ev |= NET_EVENT_READ;
 			if (FD_ISSET(UHUB_SD(con), &backend->wfds)) ev |= NET_EVENT_WRITE;
+#ifdef WINSOCK
+			if (FD_ISSET(UHUB_SD(con), &backend->xfds)) ev |= NET_EVENT_WRITE;
+#endif
 
 			if (ev)
 			{

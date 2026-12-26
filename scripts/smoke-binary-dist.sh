@@ -20,6 +20,9 @@ $RUN "./bin/uhub$EXE" -V
 # Exercises SQLite and the CRT startup path, not merely that a file exists.
 $RUN "./bin/uhub-passwd$EXE" etc/users.db create
 $RUN "./bin/uhub-passwd$EXE" etc/users.db add tester secret admin
+# The seeder needs an account on a hub, so only its start-up is checked here.
+$RUN "./bin/uhub-seeder$EXE" -V
+$RUN "./bin/uhub-seeder$EXE" -C -c etc/uhub-seeder.conf
 
 $RUN "./bin/uhub$EXE" -c etc/uhub.conf >smoke.log 2>&1 &
 pid=$!

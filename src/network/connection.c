@@ -333,6 +333,25 @@ static void net_connect_report_failure(struct net_connect_handle* handle)
 	net_connect_callback(handle, handle->last_error, NULL);
 }
 
+/** Winsock has error codes of its own; map those a connect gives to errno's. */
+static int net_connect_errno(int err)
+{
+#ifdef WINSOCK
+	switch (err)
+	{
+		case WSAEWOULDBLOCK:
+		case WSAEINPROGRESS:  return EINPROGRESS;
+		case WSAEALREADY:     return EALREADY;
+		case WSAEINTR:        return EINTR;
+		case WSAECONNREFUSED: return ECONNREFUSED;
+		case WSAENETUNREACH:  return ENETUNREACH;
+		case WSAEHOSTUNREACH: return EHOSTUNREACH;
+		case WSAETIMEDOUT:    return ETIMEDOUT;
+	}
+#endif
+	return err;
+}
+
 /**
  * Check if a connection job is completed.
  * @return -1 on completed with an error, 0 on not yet completed, or 1 if completed successfully (connected).
@@ -357,16 +376,16 @@ static int net_connect_job_check(struct net_connect_job* job)
 			net_connect_callback(job->handle, net_connect_status_ok, con);
 			return 1;
 		}
-		if (ret == -1 && (net_error() == EALREADY || net_error() == EINPROGRESS || net_error() == EWOULDBLOCK || net_error() == EINTR))
+		sockerr = net_connect_errno(net_error());
+		if (sockerr == EALREADY || sockerr == EINPROGRESS || sockerr == EWOULDBLOCK || sockerr == EINTR)
 			return 0; /* in progress -- wait for the socket to become writable */
-		sockerr = net_error();
 	}
 	else
 	{
 		/* The attempt has completed (the socket is writable). Retrieve the
 		   result with SO_ERROR: re-calling connect() does not reliably report
 		   the connection error on BSD/macOS (it may return EINVAL/EISCONN). */
-		sockerr = net_get_socket_error(net_con_get_sd(con));
+		sockerr = net_connect_errno(net_get_socket_error(net_con_get_sd(con)));
 		if (sockerr == 0)
 		{
 			LOG_TRACE("net_connect_job_check(): Socket connected!");

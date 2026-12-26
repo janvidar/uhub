@@ -426,7 +426,7 @@ static void bbs_cursors_save(struct seed_bbs* bbs)
 			fprintf(f, "%s %" PRIu64 "\n", bbs->boards[i].board, bbs->boards[i].cursor);
 	}
 
-	if (fclose(f) != 0 || rename(tmp, bbs->cursor_path) != 0)
+	if (fclose(f) != 0 || uhub_rename(tmp, bbs->cursor_path) != 0)
 		LOG_DEBUG("seed_bbs: cannot save cursors to %s", bbs->cursor_path);
 	else
 		bbs->cursors_dirty = 0;

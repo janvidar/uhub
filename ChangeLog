@@ -367,6 +367,8 @@ Fixes:
 - A hub whose plugins failed to load at startup logged the error, then sat on
   its port until the first client connected. It now exits with status 1, and
   a multi-worker supervisor stops rather than respawn a worker that failed so.
+- Windows: no outgoing connection ever succeeded, so hub links and hub-list
+  registration did not work.
 - mod_logging leaked its configuration when the plugin line failed to parse
   or named file= twice.
 - uhub-fuse: with libfuse 3.17 or newer, ^C on a download did nothing until it
@@ -434,7 +436,7 @@ Packaging:
   libutils, where the sd_journal_print call actually is.
 - Release source archives include the submodules, and prebuilt binary
   packages are published for Linux and macOS (x86_64, aarch64) and Windows
-  (x86_64). They link OpenSSL 3.5, so TLS 1.3 connections use the post-quantum
+  (x86_64), with uhub-seeder in them. They link OpenSSL 3.5, so TLS 1.3 connections use the post-quantum
   hybrid X25519MLKEM768 with clients that support it.
 - "make install" no longer overwrites an installed configuration.
 

@@ -79,9 +79,6 @@ const core_sources = [_][]const u8{
     "src/core/usermanager.c",
 };
 
-// All of src/seeder/*.c: the hub-agnostic half of the blob/seed cache, on its
-// way out into a separate uhub-seeder daemon. Built alongside core_sources for
-// as long as the hub still calls into it.
 // The uhub-seeder daemon. The hub links none of these -- that is the point of
 // the split. autotest-bin takes them all bar main.c.
 const seeder_sources = [_][]const u8{
@@ -644,6 +641,22 @@ pub fn build(b: *std.Build) void {
     const passwd = b.addExecutable(.{ .name = "uhub-passwd", .root_module = passwd_mod });
     passwd.pie = true;
     b.installArtifact(passwd);
+
+    // uhub-seeder, the seed cache daemon: an ADC client of its own.
+    const seeder_mod = ctx.module();
+    ctx.addSources(seeder_mod, &seeder_sources);
+    ctx.addSources(seeder_mod, &seeder_daemon_sources);
+    ctx.addSources(seeder_mod, &.{
+        "src/seeder/main.c",
+        "src/tools/adcclient.c",
+        "src/core/ioqueue.c",
+    });
+    ctx.addSqlite(seeder_mod);
+    seeder_mod.linkLibrary(common);
+    ctx.linkExternal(seeder_mod);
+    const seeder = b.addExecutable(.{ .name = "uhub-seeder", .root_module = seeder_mod });
+    seeder.pie = true;
+    b.installArtifact(seeder);
 
     // UNIX-only tools (CMake guards these with if(UNIX)).
     if (!is_windows) {

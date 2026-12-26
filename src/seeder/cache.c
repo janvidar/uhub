@@ -34,6 +34,30 @@
 
 #define SEED_DB_NAME "seedcache.db"
 
+#ifdef WIN32
+#include <io.h>
+
+#define fsync _commit
+
+/* Unlike POSIX this moves the file position, which no reader here relies on. */
+static ssize_t pread(int fd, void* buf, size_t len, uint64_t offset)
+{
+	if (_lseeki64(fd, (__int64) offset, SEEK_SET) == -1)
+		return -1;
+	return read(fd, buf, (unsigned int) MIN(len, (size_t) INT_MAX));
+}
+#endif
+
+/* Windows translates line endings in a file that is not opened as binary. */
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
+
+/* Nor does it have disk quotas in errno. */
+#ifndef EDQUOT
+#define EDQUOT ENOSPC
+#endif
+
 /*
  * The configured cache directory is bounded well below PATH_MAX so that every
  * path derived from it provably fits in SEED_PATH_MAX. Without that the
@@ -258,7 +282,7 @@ static void seed_copy_name(char dest[SEED_ENTRY_NAME_MAX + 1], const char* name)
 
 static int seed_mkdir(const char* path)
 {
-	if (mkdir(path, 0700) == 0)
+	if (uhub_mkdir(path, 0700) == 0)
 		return 1;
 	return errno == EEXIST;
 }
@@ -344,7 +368,7 @@ static int seed_probe_disk(struct seed_cache* cache)
 	int fd;
 
 	snprintf(path, sizeof(path), "%s/tmp/probe.part", cache->dir);
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0600);
 	if (fd < 0)
 		return 0;
 	ok = write(fd, block, sizeof(block)) == (ssize_t) sizeof(block) && fsync(fd) == 0;
@@ -653,7 +677,7 @@ int seed_cache_open_file(struct seed_cache* cache, const char* tth)
 		return -1;
 
 	seed_data_path(cache, tth, path, sizeof(path));
-	fd = open(path, O_RDONLY);
+	fd = open(path, O_RDONLY | O_BINARY);
 	if (fd < 0)
 		LOG_WARN("seed: unable to open %s: %s", path, strerror(errno));
 	return fd;
@@ -674,7 +698,7 @@ ssize_t seed_cache_read(struct seed_cache* cache, int fd, uint64_t size, uint64_
 
 	do
 	{
-		ret = pread(fd, buf, len, (off_t) offset);
+		ret = pread(fd, buf, len, offset);
 	} while (ret < 0 && errno == EINTR);
 
 	return ret;
@@ -1108,7 +1132,7 @@ struct seed_ingest* seed_ingest_begin(struct seed_cache* cache, const struct see
 	snprintf(job->tmp_path, sizeof(job->tmp_path), "%s/tmp/%ld-%zu.part",
 		cache->dir, (long) getpid(), cache->serial++);
 
-	job->fd = open(job->tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	job->fd = open(job->tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0600);
 	if (job->fd < 0)
 	{
 		seed_file_failed(cache, "creating a file", job->tmp_path);
@@ -1235,7 +1259,7 @@ static int seed_ingest_publish(struct seed_ingest* job, const char* tth)
 	 * which is why a crash can never leave a partial file where a reader would
 	 * find it.
 	 */
-	if (rename(job->tmp_path, path) != 0)
+	if (uhub_rename(job->tmp_path, path) != 0)
 	{
 		seed_file_failed(cache, "publishing a file", path);
 		return 0;
@@ -1398,7 +1422,7 @@ static void seed_sniff_file(const char* path, char* out, size_t outlen)
 {
 	uint8_t head[SEED_SNIFF_BYTES];
 	size_t have = 0;
-	int fd = open(path, O_RDONLY);
+	int fd = open(path, O_RDONLY | O_BINARY);
 
 	if (fd >= 0)
 	{

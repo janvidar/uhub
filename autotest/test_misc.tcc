@@ -445,3 +445,29 @@ EXO_TEST(file_create_private_not_a_path, {
 	file_create_private("file:test_misc_uri.tmp", 0600);
 	return stat(":memory:", &st) != 0 && stat("file:test_misc_uri.tmp", &st) != 0;
 });
+
+EXO_TEST(misc_rename_replaces, {
+	const char* from = "misc_rename_from.tmp";
+	const char* to = "misc_rename_to.tmp";
+	char buf[8] = { 0 };
+	FILE* f;
+	int ok;
+
+	f = fopen(to, "w");
+	if (!f) return 0;
+	fputs("old", f);
+	fclose(f);
+	f = fopen(from, "w");
+	if (!f) return 0;
+	fputs("new", f);
+	fclose(f);
+
+	ok = uhub_rename(from, to) == 0;
+	f = fopen(to, "r");
+	ok = f && fgets(buf, sizeof(buf), f) && strcmp(buf, "new") == 0 && ok;
+	if (f) fclose(f);
+	errno = 0;
+	ok = uhub_rename(from, to) == -1 && errno == ENOENT && ok;
+	unlink(to);
+	return ok;
+});
