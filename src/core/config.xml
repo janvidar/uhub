@@ -955,7 +955,10 @@
 			The two certificates have different keyprints, and the ?kp= in the hub's address can only
 			name one: that of the usual certificate. A client that supports ML-DSA and checks
 			the keyprint therefore refuses the hub, unless it is given the other keyprint, which the
-			hub logs at startup. That is why this is off by default.
+			hub logs at startup.
+			Turning this on for a hub already in use also locks out clients that support ML-DSA and
+			remember its certificate from an earlier visit: they are given another one, and may warn
+			their user of an attack. That is why this is off by default.
 			Hub links use it too. Add the second link key, which "uhub -K" then prints as well, to
 			the link_keys of the other hubs, and keep the first.
 		]]></description>

@@ -150,8 +150,9 @@ New features:
   neither is available with LibreSSL, which does not tell.
 - New option tls_ml_dsa, off by default: a second certificate with a post-quantum
   ML-DSA-87 key, for the clients and linked hubs that support it. Needs OpenSSL
-  3.5. Clients that support ML-DSA and check the keyprint in the hub's address
-  refuse such a hub; see the option's description.
+  3.5. Clients that support ML-DSA refuse such a hub if they check the keyprint in
+  its address, or remember its certificate from before the option was turned on;
+  see the option's description.
 - A hub with several workers creates its certificate before it starts them. They
   could each create one, and end up with different ones.
 - The hub creates a self-signed TLS certificate for itself when it has not
