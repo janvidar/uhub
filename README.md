@@ -106,9 +106,13 @@ only [Zig](https://ziglang.org/download/) (≥ 0.17.0):
 ```sh
 zig build                        # artifacts land in zig-out/bin
 zig build -Dsystem-ssl=true      # link host OpenSSL/LibreSSL instead
+zig build -Dopenssl-dir=DIR      # link a static OpenSSL (scripts/build-openssl.sh)
 zig build -Dtarget=aarch64-linux-musl   # cross-compile
 zig build test                   # run the test suite
 ```
+
+The bundled LibreSSL has no post-quantum key exchange. The binary packages link
+OpenSSL 3.5, which does; so does any build against OpenSSL ≥ 3.5.
 
 ## Running
 

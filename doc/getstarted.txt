@@ -49,6 +49,8 @@ zig-out/bin. Useful options:
   % zig build -Drelease=false      # debug build
   % zig build -Dsystemd=true       # systemd notify + journal logging
   % zig build -Dsystem-ssl=true    # link the host OpenSSL/LibreSSL instead
+  % zig build -Dopenssl-dir=DIR    # link a static OpenSSL in DIR, as built by
+                                   # scripts/build-openssl.sh
   % zig build run                  # build and launch uhub
   % zig build test                 # build and run the autotest suite
 

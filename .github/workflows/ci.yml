@@ -194,6 +194,76 @@ jobs:
           $dlls | ForEach-Object { $_.Name }
 
   # ---------------------------------------------------------------------------
+  # The binary packages, built as release.yml builds them -- against a static
+  # OpenSSL, which none of the jobs above use -- and run where there is a runner
+  # for the platform, so a broken package shows up before the tag.
+  # ---------------------------------------------------------------------------
+  packages:
+    name: package ${{ matrix.platform }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x86_64, linux-aarch64, macos-x86_64, macos-aarch64, windows-x86_64]
+    env:
+      ZIG_VERSION: "0.17.0"
+      # From https://ziglang.org/download/index.json; change with the version.
+      ZIG_SHA256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          submodules: true
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          url="https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          curl -fsSL -o zig.tar.xz "$url"
+          echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
+          tar -xJf zig.tar.xz
+          rm zig.tar.xz
+          echo "$PWD/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+
+      - name: Build the package
+        run: scripts/make-binary-dist.sh '${{ matrix.platform }}' ci
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pkg-${{ matrix.platform }}
+          path: dist/uhub-ci-${{ matrix.platform }}.*
+          if-no-files-found: error
+          retention-days: 3
+
+  packages-smoke:
+    name: run package ${{ matrix.platform }}
+    needs: packages
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64,   os: ubuntu-latest }
+          - { platform: macos-aarch64,  os: macos-latest }
+          - { platform: windows-x86_64, os: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pkg-${{ matrix.platform }}
+
+      - name: Unpack it and run the binaries
+        run: |
+          set -eu
+          case '${{ matrix.platform }}' in
+          windows-*) 7z x -y 'uhub-ci-${{ matrix.platform }}.zip' >/dev/null ;;
+          *)         tar xzf 'uhub-ci-${{ matrix.platform }}.tar.gz' ;;
+          esac
+          scripts/smoke-binary-dist.sh 'uhub-ci-${{ matrix.platform }}'
+
+  # ---------------------------------------------------------------------------
   # AddressSanitizer + UndefinedBehaviorSanitizer over the full test suite.
   # This is a hard gate: any memory error or UB fails the build.
   # ---------------------------------------------------------------------------

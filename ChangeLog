@@ -419,7 +419,8 @@ Packaging:
   libutils, where the sd_journal_print call actually is.
 - Release source archives include the submodules, and prebuilt binary
   packages are published for Linux and macOS (x86_64, aarch64) and Windows
-  (x86_64).
+  (x86_64). They link OpenSSL 3.5, so TLS 1.3 connections use the post-quantum
+  hybrid X25519MLKEM768 with clients that support it.
 - "make install" no longer overwrites an installed configuration.
 
 Tests:

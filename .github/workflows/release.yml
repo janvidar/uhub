@@ -120,7 +120,7 @@ jobs:
             {
               echo "### Downloads"
               echo
-              echo 'Binary packages are self-contained -- TLS (LibreSSL) and SQLite are'
+              echo 'Binary packages are self-contained -- TLS (OpenSSL) and SQLite are'
               echo 'linked in, so there is nothing else to install. Unpack, then run'
               echo '`bin/uhub -c etc/uhub.conf` from the unpacked directory. See'
               echo 'RUNNING.txt inside the package.'
@@ -219,6 +219,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.source.outputs.tag }}
+
       # Pulled from the release rather than from the workflow artifact, so what
       # gets executed is the exact asset a user would download.
       - name: Download the package from the release
@@ -235,18 +239,13 @@ jobs:
             else
               7z x -y uhub-*-'${{ matrix.platform }}'.zip >/dev/null
             fi
-            EXE=.exe
             ;;
           *)
             tar xzf uhub-*-'${{ matrix.platform }}'.tar.gz
-            EXE=
             ;;
           esac
-          cd uhub-*-'${{ matrix.platform }}'
-          "./bin/uhub$EXE" -V
-          # Exercises SQLite and the CRT startup path, not merely that a file exists.
-          "./bin/uhub-passwd$EXE" etc/users.db create
-          "./bin/uhub-passwd$EXE" etc/users.db add tester secret admin
+          rm -f uhub-*-'${{ matrix.platform }}'.zip uhub-*-'${{ matrix.platform }}'.tar.gz
+          scripts/smoke-binary-dist.sh uhub-*-'${{ matrix.platform }}'
 
   finalize:
     name: finalize

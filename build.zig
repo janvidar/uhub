@@ -253,6 +253,9 @@ const Ctx = struct {
     system_h: *std.Build.Step.ConfigHeader,
     // The bundled LibreSSL dependency, or null when -Dsystem-ssl links the host's.
     libressl: ?*std.Build.Dependency,
+    // -Dopenssl-dir: a prefix holding static OpenSSL libraries and headers.
+    openssl_dir: ?[]const u8,
+    is_windows: bool,
     // The bundled SQLite dependency (build.zig.zon), used by uhub-passwd and the
     // sqlite-backed plugins.
     sqlite3: *std.Build.Step.Compile,
@@ -341,7 +344,17 @@ const Ctx = struct {
     // their installed headers to the consumer, and linkSystemLibrary pulls the
     // host's include path via pkg-config.
     fn linkTls(ctx: *const Ctx, m: *std.Build.Module) void {
-        if (ctx.libressl) |dep| {
+        if (ctx.openssl_dir) |dir| {
+            // The archives by path: a -lssl could pick up the host's instead.
+            // ssl before crypto, as it depends on it.
+            m.addIncludePath(.{ .cwd_relative = ctx.b.fmt("{s}/include", .{dir}) });
+            m.addObjectFile(.{ .cwd_relative = ctx.b.fmt("{s}/lib/libssl.a", .{dir}) });
+            m.addObjectFile(.{ .cwd_relative = ctx.b.fmt("{s}/lib/libcrypto.a", .{dir}) });
+            if (ctx.is_windows) {
+                for ([_][]const u8{ "ws2_32", "crypt32", "advapi32", "user32", "gdi32", "bcrypt" }) |lib|
+                    m.linkSystemLibrary(lib, .{});
+            }
+        } else if (ctx.libressl) |dep| {
             m.linkLibrary(dep.artifact("ssl"));
             m.linkLibrary(dep.artifact("crypto"));
         } else {
@@ -375,6 +388,10 @@ pub fn build(b: *std.Build) void {
     // avoids needing the system OpenSSL headers on the include path (keg-only
     // on Homebrew macOS). -Dsystem-ssl links the host's ssl/crypto instead.
     const system_ssl = b.option(bool, "system-ssl", "Link the host OpenSSL/LibreSSL instead of the bundled LibreSSL") orelse false;
+    // Static OpenSSL built beforehand (scripts/build-openssl.sh): unlike the
+    // bundled LibreSSL it has ML-DSA and the ML-KEM-1024 hybrid.
+    const openssl_dir = b.option([]const u8, "openssl-dir", "Link the static OpenSSL in this prefix (include/, lib/) instead of the bundled LibreSSL");
+    if (openssl_dir != null and system_ssl) @panic("-Dopenssl-dir and -Dsystem-ssl exclude each other");
     // Only autotest-bin needs the exotic submodule, so default -Dtests to
     // whether it is actually present. This mirrors UHUB_TESTS in CMakeLists.txt
     // and keeps `zig build` working in a source tree that arrived without
@@ -486,7 +503,7 @@ pub fn build(b: *std.Build) void {
     // The bundled LibreSSL (default) or null when -Dsystem-ssl links the host's
     // ssl/crypto. Building it ourselves keeps the build self-contained and
     // carries the TLS headers, so no system include path is required.
-    const libressl: ?*std.Build.Dependency = if (system_ssl) null else b.dependency("libressl", .{
+    const libressl: ?*std.Build.Dependency = if (system_ssl or openssl_dir != null) null else b.dependency("libressl", .{
         .target = target,
         .optimize = optimize,
     });
@@ -537,6 +554,7 @@ pub fn build(b: *std.Build) void {
         common_mod.linkLibrary(dep.artifact("ssl"));
         common_mod.linkLibrary(dep.artifact("crypto"));
     }
+    if (openssl_dir) |dir| common_mod.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include", .{dir}) });
     const common = b.addLibrary(.{
         .linkage = .static,
         .name = "uhub_common",
@@ -554,6 +572,8 @@ pub fn build(b: *std.Build) void {
         .version_h = version_h,
         .system_h = system_h,
         .libressl = libressl,
+        .openssl_dir = openssl_dir,
+        .is_windows = is_windows,
         .sqlite3 = sqlite3,
     };
 

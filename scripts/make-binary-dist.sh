@@ -2,9 +2,9 @@
 #
 # Build a self-contained binary package for one platform.
 #
-# The zig build statically links LibreSSL (a build.zig.zon dependency) and the
-# vendored SQLite, so the result has no runtime dependencies beyond libc, and
-# zig cross-compiles every supported platform from any host.
+# The zig build statically links OpenSSL (built by scripts/build-openssl.sh) and
+# the vendored SQLite, so the result has no runtime dependencies beyond libc,
+# and zig cross-compiles every supported platform from any host.
 #
 #   Usage: scripts/make-binary-dist.sh <platform> [version]
 #   Platforms: linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64 windows-x86_64
@@ -70,6 +70,10 @@ stage=$(mktemp -d)
 prefix=$(mktemp -d)
 trap 'rm -rf "$stage" "$prefix"' EXIT
 
+# OpenSSL takes a minute or more to build, so it is kept between runs.
+OPENSSL_DIR="$ROOT/.cache/openssl/$(scripts/build-openssl.sh --version)-$PLATFORM"
+[ -f "$OPENSSL_DIR/LICENSE.txt" ] || scripts/build-openssl.sh "$PLATFORM" "$OPENSSL_DIR"
+
 # ReleaseSafe rather than ReleaseFast: this is a network daemon parsing
 # attacker-controlled bytes before authentication, and a detected overflow
 # aborting the process beats it being exploitable. -Dtests=false because the
@@ -78,6 +82,7 @@ trap 'rm -rf "$stage" "$prefix"' EXIT
 note "building $P ($ZIG_TARGET)"
 zig build \
 	-Dtarget="$ZIG_TARGET" \
+	-Dopenssl-dir="$OPENSSL_DIR" \
 	-Doptimize=ReleaseSafe \
 	-Drelease=true \
 	-Dtests=false \
@@ -166,6 +171,7 @@ else
 fi
 
 cp README.md COPYING COPYING.OpenSSL AUTHORS ChangeLog "$pkg/"
+cp "$OPENSSL_DIR/LICENSE.txt" "$pkg/doc/LICENSE.OpenSSL"
 cp doc/getstarted.txt doc/uhub.1 doc/uhub-passwd.1 "$pkg/doc/"
 
 # Verify the rewrite actually produced a relocatable config: a leftover absolute
@@ -180,7 +186,7 @@ fi
 cat >"$pkg/RUNNING.txt" <<EOF
 uhub $VER -- $PLATFORM
 
-Everything here is self-contained: TLS (LibreSSL) and SQLite are linked in, so
+Everything here is self-contained: TLS (OpenSSL) and SQLite are linked in, so
 there is nothing else to install.
 
 Quick start, from this directory:

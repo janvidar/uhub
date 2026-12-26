@@ -5,3 +5,6 @@
 # update --init" is useless to someone who has no .git directory. The same
 # value supplies UHUB_REVISION when no git is available.
 .uhub-archive-version export-subst
+
+# Run by bash on Windows runners too, where a checkout may convert line endings.
+*.sh text eol=lf
