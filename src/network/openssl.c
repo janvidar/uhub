@@ -51,6 +51,14 @@
 #  error "uhub requires OpenSSL >= 3.0.0 or LibreSSL >= 3.4.0"
 #endif
 
+/* The first version with ML-KEM and ML-DSA. */
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30500000L
+#  define TLS_IS_OPENSSL_3_5 1
+#else
+#  define TLS_IS_OPENSSL_3_5 0
+#endif
+#define TLS_HAS_ML_DSA TLS_IS_OPENSSL_3_5
+
 void net_stats_add_tx(size_t bytes);
 void net_stats_add_rx(size_t bytes);
 void net_stats_tls_add_accept();
@@ -299,7 +307,7 @@ struct ssl_context_handle* net_ssl_context_create(const char* tls_version, const
  * puts one ahead of the next. Older versions and LibreSSL just take the list
  * in order.
  */
-#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30500000L
+#if TLS_IS_OPENSSL_3_5
 #define TLS_GROUP_SEPARATOR '/'
 #else
 #define TLS_GROUP_SEPARATOR ':'
@@ -591,38 +599,42 @@ static int emit_certificate(FILE* fh, void* arg)
 	return 0;
 }
 
-int net_ssl_certificate_create(const char* cert_file, const char* key_file, const char* cn)
+/* The key of a generated certificate: ECDSA on P-384.
+ *
+ * Ed25519 would be the nicer key -- smaller, no curve to name, no digest to
+ * choose -- but LibreSSL's TLS stack refuses to serve an Ed25519 certificate
+ * ("unknown certificate type") even though its EVP layer will happily generate
+ * one, and a hub built with either must be able to use the pair. P-384 is
+ * accepted by both providers, and is in the default groups and signature
+ * algorithms of both.
+ *
+ * EVP_PKEY_CTX_new_id() rather than OpenSSL 3.0's shorter EVP_PKEY_Q_keygen(),
+ * which LibreSSL does not have. */
+static EVP_PKEY* generate_ec_key(void)
 {
 	EVP_PKEY* pkey = NULL;
+	EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, NULL);
+	int ok = kctx
+		&& EVP_PKEY_keygen_init(kctx) == 1
+		&& EVP_PKEY_CTX_set_ec_paramgen_curve_nid(kctx, NID_secp384r1) == 1
+		&& EVP_PKEY_keygen(kctx, &pkey) == 1;
+	EVP_PKEY_CTX_free(kctx);
+	return ok ? pkey : NULL;
+}
+
+/* Takes ownership of @p pkey. @p md is NULL for a key type with its own digest. */
+static int create_certificate(EVP_PKEY* pkey, const EVP_MD* md, const char* cert_file, const char* key_file, const char* cn)
+{
 	X509* cert = NULL;
 	X509_NAME* name;
 	ASN1_INTEGER* serial = NULL;
 	BIGNUM* bn = NULL;
 	int ok = 0;
 
-	/* ECDSA on P-384, signed with SHA-384.
-	 *
-	 * Ed25519 would be the nicer key -- smaller, no curve to name, no digest to
-	 * choose -- but LibreSSL's TLS stack refuses to serve an Ed25519
-	 * certificate ("unknown certificate type") even though its EVP layer will
-	 * happily generate one, and a hub built with either must be able to use the
-	 * pair. P-384 is accepted by both providers, and is in the
-	 * default groups and signature algorithms of both.
-	 *
-	 * EVP_PKEY_CTX_new_id() rather than OpenSSL 3.0's shorter EVP_PKEY_Q_keygen(),
-	 * which LibreSSL does not have. */
+	if (!pkey)
 	{
-		EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, NULL);
-		int kok = kctx
-			&& EVP_PKEY_keygen_init(kctx) == 1
-			&& EVP_PKEY_CTX_set_ec_paramgen_curve_nid(kctx, NID_secp384r1) == 1
-			&& EVP_PKEY_keygen(kctx, &pkey) == 1;
-		EVP_PKEY_CTX_free(kctx);
-		if (!kok || !pkey)
-		{
-			LOG_ERROR("Unable to generate an EC key: %s", ERR_error_string(ERR_get_error(), NULL));
-			goto out;
-		}
+		LOG_ERROR("Unable to generate a key: %s", ERR_error_string(ERR_get_error(), NULL));
+		goto out;
 	}
 
 	cert = X509_new();
@@ -662,7 +674,7 @@ int net_ssl_certificate_create(const char* cert_file, const char* key_file, cons
 	if (X509_set_issuer_name(cert, name) != 1)
 		goto out;
 
-	if (X509_sign(cert, pkey, EVP_sha384()) == 0)
+	if (X509_sign(cert, pkey, md) == 0)
 	{
 		LOG_ERROR("Unable to sign the certificate: %s", ERR_error_string(ERR_get_error(), NULL));
 		goto out;
@@ -689,6 +701,37 @@ out:
 	X509_free(cert);
 	EVP_PKEY_free(pkey);
 	return ok;
+}
+
+int net_ssl_certificate_create(const char* cert_file, const char* key_file, const char* cn)
+{
+	return create_certificate(generate_ec_key(), EVP_sha384(), cert_file, key_file, cn);
+}
+
+int net_ssl_certificate_create_ml_dsa(const char* cert_file, const char* key_file, const char* cn)
+{
+#if TLS_HAS_ML_DSA
+	return create_certificate(EVP_PKEY_Q_keygen(NULL, NULL, "ML-DSA-87"), NULL, cert_file, key_file, cn);
+#else
+	(void) cert_file; (void) key_file; (void) cn;
+	LOG_ERROR("%s has no ML-DSA: OpenSSL 3.5 or later is needed.", net_ssl_get_provider());
+	return 0;
+#endif
+}
+
+int net_ssl_context_set_classical_signatures(struct ssl_context_handle* ctx_)
+{
+#if TLS_HAS_ML_DSA
+	struct net_context_openssl* ctx = (struct net_context_openssl*) ctx_;
+	return SSL_CTX_set1_sigalgs_list(ctx->ssl,
+		"ECDSA+SHA256:ECDSA+SHA384:ECDSA+SHA512:ed25519:ed448:"
+		"RSA-PSS+SHA256:RSA-PSS+SHA384:RSA-PSS+SHA512:"
+		"rsa_pss_pss_sha256:rsa_pss_pss_sha384:rsa_pss_pss_sha512:"
+		"RSA+SHA256:RSA+SHA384:RSA+SHA512") == 1;
+#else
+	(void) ctx_;
+	return 1;
+#endif
 }
 
 int ssl_check_private_key(struct ssl_context_handle* ctx_)

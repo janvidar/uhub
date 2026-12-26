@@ -300,6 +300,11 @@ static int run_master(int n)
 
 	if (read_config(arg_config, &cfg, !arg_have_config) == -1)
 		return -1;
+	if (!hub_prepare_certificates(&cfg))
+	{
+		free_config(&cfg);
+		return -1;
+	}
 	len = snprintf(dir, sizeof(dir), "%s/uhub-XXXXXX", cfg.worker_socket_dir);
 	free_config(&cfg);
 	if (len < 0 || (size_t) len >= sizeof(dir))

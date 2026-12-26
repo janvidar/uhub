@@ -148,6 +148,12 @@ New features:
   latter only, LibreSSL 4.3. The hub logs the group of each connection, and
   uhub_tls_accept_post_quantum_total counts the post-quantum ones in /metrics;
   neither is available with LibreSSL, which does not tell.
+- New option tls_ml_dsa, off by default: a second certificate with a post-quantum
+  ML-DSA-87 key, for the clients and linked hubs that support it. Needs OpenSSL
+  3.5. Clients that support ML-DSA and check the keyprint in the hub's address
+  refuse such a hub; see the option's description.
+- A hub with several workers creates its certificate before it starts them. They
+  could each create one, and end up with different ones.
 - The hub creates a self-signed TLS certificate for itself when it has not
   been given one, in its state directory, so adcs:// works without preparing
   key material. ECDSA P-384, valid for ten years, written once: ADC clients pin

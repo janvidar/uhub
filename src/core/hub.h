@@ -321,6 +321,15 @@ extern struct hub_info* hub_start_service(struct hub_config* config);
 extern int hub_print_link_key(struct hub_config* config);
 
 /**
+ * Create the certificates the hub makes for itself, if they are missing. A
+ * multi-worker hub does this before it starts any worker: they would otherwise
+ * each create their own, and end up with different ones.
+ *
+ * @return 1 on success, 0 if the hub cannot start.
+ */
+extern int hub_prepare_certificates(struct hub_config* config);
+
+/**
  * This shuts down the hub.
  */
 extern void hub_shutdown_service(struct hub_info* hub);

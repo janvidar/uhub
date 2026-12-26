@@ -945,6 +945,23 @@
 		]]></example>
 	</option>
 
+	<option name="tls_ml_dsa" type="boolean" default="0">
+		<short>Use a post-quantum certificate as well</short>
+		<description><![CDATA[
+			Gives the hub a second, self-signed certificate with an ML-DSA-87 key next to its usual
+			one. It is created in the state directory on first start and then kept. Clients that
+			support ML-DSA are given this one, all others the usual one. Needs OpenSSL 3.5 or later;
+			with another TLS library the hub does not start.
+			The two certificates have different keyprints, and the ?kp= in the hub's address can only
+			name one: that of the usual certificate. A client that supports ML-DSA and checks
+			the keyprint therefore refuses the hub, unless it is given the other keyprint, which the
+			hub logs at startup. That is why this is off by default.
+			Hub links use it too. Add the second link key, which "uhub -K" then prints as well, to
+			the link_keys of the other hubs, and keep the first.
+		]]></description>
+		<since>0.9.0</since>
+	</option>
+
 	<option name="tls_groups" type="string" default="SecP384r1MLKEM1024:X25519MLKEM768:secp384r1">
 		<check regexp="([A-Za-z0-9_-]+(:[A-Za-z0-9_-]+)*)?" />
 		<short>List of key exchange groups to use</short>

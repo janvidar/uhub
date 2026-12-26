@@ -1251,6 +1251,10 @@ static void server_alt_port_stop(struct hub_info* hub)
 #define UHUB_DEFAULT_TLS_CERT UHUB_STATE_DIR "/server.crt"
 #define UHUB_DEFAULT_TLS_KEY  UHUB_STATE_DIR "/server.key"
 
+/* The second pair, with tls_ml_dsa. Always the hub's own. */
+#define UHUB_ML_DSA_TLS_CERT UHUB_STATE_DIR "/server-mldsa.crt"
+#define UHUB_ML_DSA_TLS_KEY  UHUB_STATE_DIR "/server-mldsa.key"
+
 /*
  * Resolves which certificate and key to use, creating a self-signed pair when
  * the hub has not been given one.
@@ -1313,6 +1317,61 @@ static int resolve_ssl_certificates(struct hub_config* config, const char** cert
 	return 1;
 }
 
+/* Create the ML-DSA pair unless it is there. Returns 0 if the hub must not start. */
+static int resolve_ml_dsa_certificate(void)
+{
+	if (access(UHUB_ML_DSA_TLS_KEY, F_OK) == 0)
+		return 1;
+
+	LOG_INFO("Creating a self-signed ML-DSA certificate: %s", UHUB_ML_DSA_TLS_CERT);
+	if (uhub_mkdir(UHUB_STATE_DIR, 0750) == -1 && errno != EEXIST)
+		LOG_DEBUG("Unable to create %s: %s", UHUB_STATE_DIR, strerror(errno));
+	if (net_ssl_certificate_create_ml_dsa(UHUB_ML_DSA_TLS_CERT, UHUB_ML_DSA_TLS_KEY, PRODUCT))
+		return 1;
+
+	LOG_FATAL("tls_ml_dsa is on, but no ML-DSA certificate could be created in %s.", UHUB_STATE_DIR);
+	return 0;
+}
+
+int hub_prepare_certificates(struct hub_config* config)
+{
+	const char* cert;
+	const char* key;
+
+	if (!config->tls_enable)
+		return 1;
+	/* Below 0 the hub goes on without TLS, as each worker finds out itself. */
+	if (resolve_ssl_certificates(config, &cert, &key) == 0)
+		return 0;
+	return !config->tls_ml_dsa || resolve_ml_dsa_certificate();
+}
+
+/*
+ * Load the ML-DSA certificate. This has to come before the classical one, since
+ * the hub's keyprint and link key are those of the certificate loaded last.
+ */
+static int load_ml_dsa_certificate(struct hub_info* hub)
+{
+	char print[80];
+
+	if (!resolve_ml_dsa_certificate())
+		return 0;
+
+	if (!ssl_load_certificate(hub->ctx, UHUB_ML_DSA_TLS_CERT)
+		|| !ssl_load_private_key(hub->ctx, UHUB_ML_DSA_TLS_KEY)
+		|| !ssl_check_private_key(hub->ctx))
+	{
+		LOG_FATAL("tls_ml_dsa is on, but %s could not be used.", UHUB_ML_DSA_TLS_CERT);
+		return 0;
+	}
+
+	if (net_ssl_get_keyprint(hub->ctx, print, sizeof(print)))
+		LOG_INFO("ML-DSA certificate keyprint: %s", print);
+	if (net_ssl_get_link_key(hub->ctx, print, sizeof(print)))
+		LOG_INFO("ML-DSA link key (for peers' link_keys): %s", print);
+	return 1;
+}
+
 static int load_ssl_certificates(struct hub_info* hub, struct hub_config* config)
 {
 	if (config->tls_enable)
@@ -1339,6 +1398,9 @@ static int load_ssl_certificates(struct hub_info* hub, struct hub_config* config
 		  return 0;
 
 		if (!net_ssl_context_set_groups(hub->ctx, config->tls_groups))
+			return 0;
+
+		if (config->tls_ml_dsa && !load_ml_dsa_certificate(hub))
 			return 0;
 
 		if (ssl_load_certificate(hub->ctx, cert) &&
@@ -1377,10 +1439,8 @@ static int load_ssl_certificates(struct hub_info* hub, struct hub_config* config
 	return 1;
 }
 
-int hub_print_link_key(struct hub_config* config)
+static int print_link_key(struct hub_config* config, const char* cert, int managed)
 {
-	int managed = !*config->tls_certificate && !*config->tls_private_key;
-	const char* cert = managed ? UHUB_DEFAULT_TLS_CERT : config->tls_certificate;
 	struct ssl_context_handle* ctx;
 	char key[80];
 	int ok;
@@ -1410,6 +1470,16 @@ int hub_print_link_key(struct hub_config* config)
 	}
 	fprintf(stdout, "%s\n", key);
 	return 0;
+}
+
+int hub_print_link_key(struct hub_config* config)
+{
+	int managed = !*config->tls_certificate && !*config->tls_private_key;
+	int ret = print_link_key(config, managed ? UHUB_DEFAULT_TLS_CERT : config->tls_certificate, managed);
+
+	if (ret == 0 && config->tls_ml_dsa)
+		ret = print_link_key(config, UHUB_ML_DSA_TLS_CERT, 1);
+	return ret;
 }
 
 static void unload_ssl_certificates(struct hub_info* hub)

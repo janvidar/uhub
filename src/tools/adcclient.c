@@ -1931,6 +1931,11 @@ struct ADC_client* ADC_client_create(const char* nickname, const char* descripti
 	{
 		g_adc_client = (struct ADC_client_global*) hub_malloc_zero(sizeof(struct ADC_client_global));
 		g_adc_client->ctx = net_ssl_context_create("1.2", "HIGH", "");
+		/* A hub with an ML-DSA certificate as well (tls_ml_dsa) still gives
+		   out the keyprint of its classical one, and the pinned keyprint is
+		   all the hub is verified by. */
+		if (g_adc_client->ctx && !net_ssl_context_set_classical_signatures(g_adc_client->ctx))
+			LOG_WARN("Unable to restrict the TLS signature algorithms.");
 	}
 	g_adc_client->references++;
 

@@ -743,3 +743,87 @@ EXO_TEST(tls_generate_bad_path, {
 	return net_ssl_certificate_create("no_such_dir/x.crt", "no_such_dir/x.key", "uhub") == 0;
 });
 
+/* --- ML-DSA next to a classical certificate ------------------------------- */
+
+#define TLS_PQ_CERT "test_tls_mldsa.crt"
+#define TLS_PQ_KEY  "test_tls_mldsa.key"
+
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30500000L
+#define TLS_ML_DSA 1
+#else
+#define TLS_ML_DSA 0
+#endif
+
+/* The keyprint of the certificate a client is given by a server with both. */
+static int tls_dual_presented(int classical_only, char* own, char* pq, char* presented, size_t size)
+{
+	struct ssl_context_handle* sctx = net_ssl_context_create("1.2", TLS_CIPHERS, "");
+	struct ssl_context_handle* cctx = net_ssl_context_create("1.2", TLS_CIPHERS, "");
+	struct net_connection* scon;
+	struct net_connection* ccon;
+	struct tls_ep sep = { 0, 0 };
+	struct tls_ep cep = { 0, 0 };
+	int fds[2];
+	int i;
+	int ok;
+
+	remove(TLS_PQ_CERT);
+	remove(TLS_PQ_KEY);
+	ok = sctx && cctx
+		&& net_ssl_certificate_create_ml_dsa(TLS_PQ_CERT, TLS_PQ_KEY, "uhub")
+		&& ssl_load_certificate(sctx, TLS_PQ_CERT) && ssl_load_private_key(sctx, TLS_PQ_KEY)
+		&& ssl_check_private_key(sctx) && net_ssl_get_keyprint(sctx, pq, size)
+		&& ssl_load_certificate(sctx, TLS_CERT) && ssl_load_private_key(sctx, TLS_KEY)
+		&& ssl_check_private_key(sctx) && net_ssl_get_keyprint(sctx, own, size);
+	remove(TLS_PQ_CERT);
+	remove(TLS_PQ_KEY);
+	if (!ok || (classical_only && !net_ssl_context_set_classical_signatures(cctx))
+		|| socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+		return 0;
+
+	net_set_nonblocking(fds[0], 1);
+	net_set_nonblocking(fds[1], 1);
+	scon = net_con_create();
+	ccon = net_con_create();
+	net_con_initialize(scon, fds[0], tls_hs_cb, &sep, NET_EVENT_READ);
+	net_con_initialize(ccon, fds[1], tls_hs_cb, &cep, NET_EVENT_READ);
+	net_con_ssl_handshake(scon, net_con_ssl_mode_server, sctx);
+	net_con_ssl_handshake(ccon, net_con_ssl_mode_client, cctx);
+	for (i = 0; i < 500 && !(sep.connected && cep.connected) && !sep.error && !cep.error; i++)
+		net_backend_process();
+	ok = sep.connected && cep.connected && net_ssl_get_peer_keyprint(ccon, presented, size);
+
+	net_con_close(scon);
+	net_con_close(ccon);
+	net_ssl_context_destroy(sctx);
+	net_ssl_context_destroy(cctx);
+	return ok;
+}
+
+EXO_TEST(tls_ml_dsa_presented_to_those_who_can, {
+	char own[80];
+	char pq[80];
+	char got[80];
+	if (!TLS_ML_DSA)
+		EXO_SKIP("this TLS library has no ML-DSA");
+	return tls_dual_presented(0, own, pq, got, sizeof(got))
+		&& !strcmp(got, pq);
+});
+
+/* What the hub's own client tools ask for, and the keyprint the hub gives out. */
+EXO_TEST(tls_ml_dsa_classical_client, {
+	char own[80];
+	char pq[80];
+	char got[80];
+	if (!TLS_ML_DSA)
+		EXO_SKIP("this TLS library has no ML-DSA");
+	return tls_dual_presented(1, own, pq, got, sizeof(got))
+		&& !strcmp(got, own) && !strcmp(own, TLS_CERT_KEYPRINT);
+});
+
+EXO_TEST(tls_ml_dsa_unsupported, {
+	if (TLS_ML_DSA)
+		EXO_SKIP("this TLS library has ML-DSA");
+	return !net_ssl_certificate_create_ml_dsa(TLS_PQ_CERT, TLS_PQ_KEY, "uhub")
+		&& access(TLS_PQ_KEY, F_OK) != 0;
+});

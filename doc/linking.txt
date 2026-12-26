@@ -126,6 +126,12 @@ challenge, and the log names the key it presented. The certificate keyprint
 from a hub's adcs:// address is a different value; listing it by mistake is
 reported as such.
 
+A hub with tls_ml_dsa on has a second, post-quantum certificate and so a second
+link key, which it also logs and "uhub -K" also prints. It presents that one to
+peers that support ML-DSA, and the usual one to others: list both. The key
+exists once the hub has started with the option on, and until the peers have it
+in their link_keys, those that support ML-DSA refuse the link.
+
 === The link handshake ===
 
 After the keys check out -- or straight away on a Unix-socket link -- both

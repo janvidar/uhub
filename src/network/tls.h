@@ -134,6 +134,22 @@ extern int ssl_check_private_key(struct ssl_context_handle* ctx);
 extern int net_ssl_certificate_create(const char* cert_file, const char* key_file, const char* cn);
 
 /**
+ * The same with an ML-DSA-87 key, for use next to a classical certificate.
+ * Fails unless the TLS library is OpenSSL 3.5 or later.
+ *
+ * A context holds one certificate per key type and gives each peer one that it
+ * supports. The one loaded last is the one net_ssl_get_keyprint() and
+ * net_ssl_get_link_key() speak of.
+ */
+extern int net_ssl_certificate_create_ml_dsa(const char* cert_file, const char* key_file, const char* cn);
+
+/**
+ * Have a client context accept classical signatures only, so that a server with
+ * both kinds of certificate presents the classical one.
+ */
+extern int net_ssl_context_set_classical_signatures(struct ssl_context_handle* ctx);
+
+/**
  * Compute the ADC KEYP keyprint of the leaf certificate installed in @p ctx.
  * Writes the NUL-terminated form "SHA256/<base32>" (the SHA256 hash of the
  * certificate's DER encoding, Base32-encoded without padding) into @p out. This
