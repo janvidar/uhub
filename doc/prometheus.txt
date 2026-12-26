@@ -155,6 +155,10 @@ Counters (monotonic, suffix _total):
   uhub_connections_closed_total     Connections closed.
   uhub_connections_errors_total     Connection errors.
   uhub_tls_accept_total             Inbound TLS handshakes accepted.
+  uhub_tls_accept_post_quantum_total
+                                    Those of them with a post-quantum key
+                                    exchange. Absent from a hub built with
+                                    LibreSSL, which cannot tell.
   uhub_tls_connect_total            Outbound TLS handshakes completed.
   uhub_tls_error_total              TLS errors.
   uhub_tls_close_total              TLS connections closed.

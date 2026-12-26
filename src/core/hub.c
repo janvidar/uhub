@@ -1338,6 +1338,9 @@ static int load_ssl_certificates(struct hub_info* hub, struct hub_config* config
 		if (!hub->ctx)
 		  return 0;
 
+		if (!net_ssl_context_set_groups(hub->ctx, config->tls_groups))
+			return 0;
+
 		if (ssl_load_certificate(hub->ctx, cert) &&
 			ssl_load_private_key(hub->ctx, key) &&
 			ssl_check_private_key(hub->ctx))

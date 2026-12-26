@@ -195,6 +195,12 @@ static void metrics_build_body(struct hub_info* hub, struct cbuffer* body)
 	METRIC("uhub_tls_accept_total", "counter", "Inbound TLS handshakes accepted.");
 	cbuf_append_format(body, "uhub_tls_accept_total " PRINTF_SIZE_T "\n", total->tls_accept + intermediate->tls_accept);
 
+	/* LibreSSL does not tell which group was used; see net_ssl_get_tls_group(). */
+#if !defined(LIBRESSL_VERSION_NUMBER)
+	METRIC("uhub_tls_accept_post_quantum_total", "counter", "Inbound TLS handshakes with a post-quantum key exchange.");
+	cbuf_append_format(body, "uhub_tls_accept_post_quantum_total " PRINTF_SIZE_T "\n", total->tls_accept_pq + intermediate->tls_accept_pq);
+#endif
+
 	METRIC("uhub_tls_connect_total", "counter", "Outbound TLS handshakes completed.");
 	cbuf_append_format(body, "uhub_tls_connect_total " PRINTF_SIZE_T "\n", total->tls_connect + intermediate->tls_connect);
 

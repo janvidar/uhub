@@ -56,6 +56,9 @@ Incompatible changes (action required beyond replacing the binaries):
 - The metrics endpoint on a TLS hub answers plain HTTP from loopback only. A
   plain-text request for metrics_path from anywhere else gets 403, whatever its
   token; scrape over https:// on the same port.
+- The hub only accepts the key exchange groups in the new tls_groups option: two
+  post-quantum hybrids, then P-384. A client that supports only X25519 or P-256
+  can no longer connect; add those groups to tls_groups to admit it.
 - An auth_proxy hub with no link to its master refuses every login, guests
   included, instead of admitting everyone as a guest: only the master can tell
   whether a nick is registered. Clients are told to try again in a minute (new
@@ -140,9 +143,14 @@ New features:
   every relayed CTM, RCM, NAT and RNT, and the PR field of the status message
   refusing one, into the spelling its recipient announced. Off by default.
 - TLS is enabled and required by default; see the incompatible changes above.
+- TLS 1.3 connections prefer a post-quantum key exchange, SecP384r1MLKEM1024 or
+  X25519MLKEM768, where both ends support it. This needs OpenSSL 3.5 or, for the
+  latter only, LibreSSL 4.3. The hub logs the group of each connection, and
+  uhub_tls_accept_post_quantum_total counts the post-quantum ones in /metrics;
+  neither is available with LibreSSL, which does not tell.
 - The hub creates a self-signed TLS certificate for itself when it has not
   been given one, in its state directory, so adcs:// works without preparing
-  key material. ECDSA P-256, valid for ten years, written once: ADC clients pin
+  key material. ECDSA P-384, valid for ten years, written once: ADC clients pin
   the key fingerprint, so the hub never regenerates it. Setting tls_certificate
   and tls_private_key still selects your own pair, and a path that does not
   exist is then an error rather than a cue to generate one.

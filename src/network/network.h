@@ -31,6 +31,7 @@ struct net_statistics
 	size_t closed;
 	size_t errors;
 	size_t tls_accept;
+	size_t tls_accept_pq; /* those of tls_accept with a post-quantum key exchange */
 	size_t tls_connect;
 	size_t tls_error;
 	size_t tls_close;
@@ -322,6 +323,7 @@ extern void net_stats_reset();
 extern void net_stats_add_tx(size_t bytes);
 extern void net_stats_add_rx(size_t bytes);
 extern void net_stats_tls_add_accept();
+extern void net_stats_tls_add_accept_pq();
 extern void net_stats_tls_add_connect();
 extern void net_stats_tls_add_error();
 extern void net_stats_tls_add_close();

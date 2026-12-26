@@ -886,6 +886,7 @@ void net_stats_reset()
 	stats_total.errors += stats.errors;
 	stats_total.closed += stats.closed;
 	stats_total.tls_accept += stats.tls_accept;
+	stats_total.tls_accept_pq += stats.tls_accept_pq;
 	stats_total.tls_connect += stats.tls_connect;
 	stats_total.tls_error += stats.tls_error;
 	stats_total.tls_close += stats.tls_close;
@@ -927,6 +928,11 @@ void net_stats_add_close()
 void net_stats_tls_add_accept()
 {
 	stats.tls_accept++;
+}
+
+void net_stats_tls_add_accept_pq()
+{
+	stats.tls_accept_pq++;
 }
 
 void net_stats_tls_add_connect()

@@ -61,6 +61,15 @@ extern struct ssl_context_handle* net_ssl_context_create(const char* tls_version
 extern void net_ssl_context_destroy(struct ssl_context_handle* ctx);
 
 /**
+ * Restrict the key exchange to @p groups, a colon separated list with the most
+ * preferred first. Groups the TLS library does not support are skipped. NULL or
+ * an empty string leaves the library's own defaults in place.
+ *
+ * @return 1 on success, 0 if the library supports none of the groups.
+ */
+extern int net_ssl_context_set_groups(struct ssl_context_handle* ctx, const char* groups);
+
+/**
  * Turn a client context into a *verifying* client context.
  *
  * By default a context performs no peer verification at all, which is fine for
@@ -232,6 +241,13 @@ extern int   net_con_is_ssl(struct net_connection* con);
 
 extern const char* net_ssl_get_tls_version(struct net_connection* con);
 extern const char* net_ssl_get_tls_cipher(struct net_connection* con);
+
+/**
+ * The key exchange group of @p con, by the TLS library's name for it, or
+ * "unknown" if there was none or the library is LibreSSL, which does not tell.
+ * Never NULL.
+ */
+extern const char* net_ssl_get_tls_group(struct net_connection* con);
 
 #endif /* HAVE_UHUB_NETWORK_TLS_H */
 

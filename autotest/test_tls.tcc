@@ -7,6 +7,7 @@
 #include "network/backend.h"
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <openssl/opensslv.h> /* LIBRESSL_VERSION_NUMBER */
 
 /*
  * Unit tests for the TLS backend (network/openssl.c) -- the parts that do not
@@ -245,6 +246,24 @@ EXO_TEST(tls_peer_keyprint_null_connection, {
 	char kp[128];
 	return net_ssl_get_peer_keyprint(NULL, kp, sizeof(kp)) == 0;
 });
+
+/* --- key exchange groups ------------------------------------------------- */
+
+#define TLS_GROUPS "SecP384r1MLKEM1024:X25519MLKEM768:secp384r1"
+
+static int tls_groups_accepted(const char* groups)
+{
+	struct ssl_context_handle* ctx = net_ssl_context_create("1.2", TLS_CIPHERS, "");
+	int ok = ctx && net_ssl_context_set_groups(ctx, groups);
+	if (ctx)
+		net_ssl_context_destroy(ctx);
+	return ok;
+}
+
+EXO_TEST(tls_groups_default, { return tls_groups_accepted(TLS_GROUPS); });
+EXO_TEST(tls_groups_empty, { return tls_groups_accepted("") && tls_groups_accepted(NULL); });
+EXO_TEST(tls_groups_unknown_skipped, { return tls_groups_accepted("NoSuchGroup:secp384r1:AnotherOne"); });
+EXO_TEST(tls_groups_all_unknown, { return !tls_groups_accepted("NoSuchGroup:AnotherOne"); });
 
 /* --- full handshake + encrypted round-trip ------------------------------ */
 
@@ -543,6 +562,98 @@ done:
 	if (cctx) net_ssl_context_destroy(cctx);
 	test_net_release();
 	return ok;
+});
+
+/*
+ * Shake hands between a server and a client limited to the given groups. Copies
+ * the group the server reports to @p out, or "failed".
+ */
+static int tls_negotiate(const char* server, const char* client, const char* version, char* out, size_t out_size)
+{
+	struct ssl_context_handle* sctx = net_ssl_context_create("1.2", TLS_CIPHERS, "");
+	struct ssl_context_handle* cctx = net_ssl_context_create(version, TLS_CIPHERS, "");
+	struct net_connection* scon;
+	struct net_connection* ccon;
+	struct tls_ep sep = { 0, 0 };
+	struct tls_ep cep = { 0, 0 };
+	int fds[2];
+	int i;
+
+	if (!sctx || !cctx
+		|| !ssl_load_certificate(sctx, TLS_CERT) || !ssl_load_private_key(sctx, TLS_KEY)
+		|| !net_ssl_context_set_groups(sctx, server) || !net_ssl_context_set_groups(cctx, client)
+		|| socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+		return 0;
+
+	net_set_nonblocking(fds[0], 1);
+	net_set_nonblocking(fds[1], 1);
+	scon = net_con_create();
+	ccon = net_con_create();
+	net_con_initialize(scon, fds[0], tls_hs_cb, &sep, NET_EVENT_READ);
+	net_con_initialize(ccon, fds[1], tls_hs_cb, &cep, NET_EVENT_READ);
+	net_con_ssl_handshake(scon, net_con_ssl_mode_server, sctx);
+	net_con_ssl_handshake(ccon, net_con_ssl_mode_client, cctx);
+	for (i = 0; i < 500 && !(sep.connected && cep.connected) && !sep.error && !cep.error; i++)
+		net_backend_process();
+
+	snprintf(out, out_size, "%s", sep.connected && cep.connected ? net_ssl_get_tls_group(scon) : "failed");
+
+	net_con_close(scon);
+	net_con_close(ccon);
+	net_ssl_context_destroy(sctx);
+	net_ssl_context_destroy(cctx);
+	return 1;
+}
+
+/* Whether the TLS library names the group of an inbound connection. */
+#if defined(LIBRESSL_VERSION_NUMBER)
+#define TLS_NAMES_GROUPS 0
+#else
+#define TLS_NAMES_GROUPS 1
+#endif
+
+static size_t tls_accepted_pq(void)
+{
+	struct net_statistics* now;
+	struct net_statistics* total;
+	net_stats_get(&now, &total);
+	return now->tls_accept_pq + total->tls_accept_pq;
+}
+
+EXO_TEST(tls_group_classical, {
+	char group[64];
+	size_t before = tls_accepted_pq();
+	if (!TLS_NAMES_GROUPS)
+		EXO_SKIP("this TLS library does not name the group");
+	return tls_negotiate(TLS_GROUPS, "secp384r1", "1.2", group, sizeof(group))
+		&& !strcmp(group, "secp384r1")
+		&& tls_accepted_pq() == before;
+});
+
+EXO_TEST(tls_group_none_in_common, {
+	char group[64];
+	return tls_negotiate(TLS_GROUPS, "X25519", "1.2", group, sizeof(group))
+		&& !strcmp(group, "failed");
+});
+
+/* The client sends its first key for P-384, and must still end up with the
+   hybrid, which the server puts first. */
+EXO_TEST(tls_group_post_quantum_preferred, {
+	char group[64];
+	size_t before = tls_accepted_pq();
+	if (!TLS_NAMES_GROUPS || !tls_groups_accepted("X25519MLKEM768"))
+		EXO_SKIP("this TLS library has no X25519MLKEM768 or does not name the group");
+	return tls_negotiate(TLS_GROUPS, "secp384r1:X25519MLKEM768", "1.3", group, sizeof(group))
+		&& !strcmp(group, "X25519MLKEM768")
+		&& tls_accepted_pq() == before + 1;
+});
+
+EXO_TEST(tls_group_strongest_preferred, {
+	char group[64];
+	if (!TLS_NAMES_GROUPS || !tls_groups_accepted("SecP384r1MLKEM1024"))
+		EXO_SKIP("this TLS library has no SecP384r1MLKEM1024 or does not name the group");
+	return tls_negotiate(TLS_GROUPS, "X25519MLKEM768:SecP384r1MLKEM1024", "1.3", group, sizeof(group))
+		&& !strcmp(group, "SecP384r1MLKEM1024");
 });
 
 /*

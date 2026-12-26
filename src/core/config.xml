@@ -945,6 +945,33 @@
 		]]></example>
 	</option>
 
+	<option name="tls_groups" type="string" default="SecP384r1MLKEM1024:X25519MLKEM768:secp384r1">
+		<check regexp="([A-Za-z0-9_-]+(:[A-Za-z0-9_-]+)*)?" />
+		<short>List of key exchange groups to use</short>
+		<description><![CDATA[
+			This is a colon separated list of key exchange groups, the most preferred first. A client
+			that supports none of them cannot connect.
+			The default prefers the two post-quantum hybrids, which protect a recorded connection from
+			being decrypted with a future quantum computer, and falls back to P-384. The hybrids need
+			TLS 1.3 on both ends and a TLS library that has them: OpenSSL 3.5 or later has both,
+			LibreSSL 4.3 or later has X25519MLKEM768. Groups the library does not support are skipped;
+			the hub logs which ones it uses when it starts.
+			Set this to an empty string to use the defaults of the TLS library. This also applies to
+			hub links, so every node of a cluster needs a group in common.
+		]]></description>
+		<since>0.9.0</since>
+		<example><![CDATA[
+			<p>
+			Admit only clients with post-quantum key exchange:<br />
+			tls_groups = "SecP384r1MLKEM1024:X25519MLKEM768"
+			</p>
+			<p>
+			Also admit clients that only support the 256-bit curves:<br />
+			tls_groups = "SecP384r1MLKEM1024:X25519MLKEM768:secp384r1:X25519:prime256v1"
+			</p>
+		]]></example>
+	</option>
+
 	<option name="tls_version" type="string" default="1.2">
 		<short>Specify minimum TLS version supported.</short>
 		<description><![CDATA[

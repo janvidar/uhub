@@ -293,6 +293,91 @@ struct ssl_context_handle* net_ssl_context_create(const char* tls_version, const
 	return (struct ssl_context_handle*) ctx;
 }
 
+/*
+ * OpenSSL 3.5 treats groups joined by ':' as equals, and picks one the client
+ * already sent a key for over a better one it would have to ask for. Only '/'
+ * puts one ahead of the next. Older versions and LibreSSL just take the list
+ * in order.
+ */
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30500000L
+#define TLS_GROUP_SEPARATOR '/'
+#else
+#define TLS_GROUP_SEPARATOR ':'
+#endif
+
+static int group_is_post_quantum(const char* name)
+{
+	return strstr(name, "MLKEM") != NULL;
+}
+
+int net_ssl_context_set_groups(struct ssl_context_handle* ctx_, const char* groups)
+{
+	struct net_context_openssl* ctx = (struct net_context_openssl*) ctx_;
+	const char* pos = groups;
+	char* list;
+	char* name;
+	char* sep;
+	size_t used = 0;
+	int post_quantum = 0;
+	int ok;
+
+	if (!ctx || !ctx->ssl)
+		return 0;
+
+	if (!groups || !*groups)
+		return 1;
+
+	list = hub_malloc_zero(strlen(groups) + 1);
+	name = hub_malloc_zero(strlen(groups) + 1);
+
+	/* The libraries refuse a whole list over one group they do not know, so
+	 * try each on its own and keep those that work. */
+	while (*pos)
+	{
+		size_t len = strcspn(pos, ":");
+		memcpy(name, pos, len);
+		name[len] = '\0';
+		pos += len;
+		if (*pos == ':')
+			pos++;
+		if (!len)
+			continue;
+
+		if (SSL_CTX_set1_groups_list(ctx->ssl, name) != 1)
+		{
+			ERR_clear_error();
+			LOG_INFO("TLS group %s is not supported by %s, skipping it.", name, net_ssl_get_provider());
+			continue;
+		}
+
+		if (used)
+			list[used++] = ':';
+		memcpy(list + used, name, len);
+		used += len;
+		post_quantum |= group_is_post_quantum(name);
+	}
+
+	if (used)
+		LOG_INFO("TLS groups: %s%s", list, post_quantum ? "" : " (no post-quantum key exchange)");
+
+	for (sep = list; *sep; sep++)
+	{
+		if (*sep == ':')
+			*sep = TLS_GROUP_SEPARATOR;
+	}
+
+	ok = used && SSL_CTX_set1_groups_list(ctx->ssl, list) == 1;
+	if (!ok)
+	{
+		ERR_clear_error();
+		LOG_ERROR("None of the TLS groups \"%s\" can be used with %s.", groups, net_ssl_get_provider());
+	}
+
+	hub_free(name);
+	hub_free(list);
+	return ok;
+}
+
 int net_ssl_context_set_client_verify(struct ssl_context_handle* ctx_, const char* hostname)
 {
 	struct net_context_openssl* ctx = (struct net_context_openssl*) ctx_;
@@ -515,14 +600,14 @@ int net_ssl_certificate_create(const char* cert_file, const char* key_file, cons
 	BIGNUM* bn = NULL;
 	int ok = 0;
 
-	/* ECDSA on P-256, signed with SHA-256.
+	/* ECDSA on P-384, signed with SHA-384.
 	 *
 	 * Ed25519 would be the nicer key -- smaller, no curve to name, no digest to
 	 * choose -- but LibreSSL's TLS stack refuses to serve an Ed25519
 	 * certificate ("unknown certificate type") even though its EVP layer will
-	 * happily generate one, and LibreSSL is what the prebuilt binary packages
-	 * are built against. P-256 is accepted by both providers and by every
-	 * client that can do TLS 1.2.
+	 * happily generate one, and a hub built with either must be able to use the
+	 * pair. P-384 is accepted by both providers, and is in the
+	 * default groups and signature algorithms of both.
 	 *
 	 * EVP_PKEY_CTX_new_id() rather than OpenSSL 3.0's shorter EVP_PKEY_Q_keygen(),
 	 * which LibreSSL does not have. */
@@ -530,7 +615,7 @@ int net_ssl_certificate_create(const char* cert_file, const char* key_file, cons
 		EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, NULL);
 		int kok = kctx
 			&& EVP_PKEY_keygen_init(kctx) == 1
-			&& EVP_PKEY_CTX_set_ec_paramgen_curve_nid(kctx, NID_X9_62_prime256v1) == 1
+			&& EVP_PKEY_CTX_set_ec_paramgen_curve_nid(kctx, NID_secp384r1) == 1
 			&& EVP_PKEY_keygen(kctx, &pkey) == 1;
 		EVP_PKEY_CTX_free(kctx);
 		if (!kok || !pkey)
@@ -577,7 +662,7 @@ int net_ssl_certificate_create(const char* cert_file, const char* key_file, cons
 	if (X509_set_issuer_name(cert, name) != 1)
 		goto out;
 
-	if (X509_sign(cert, pkey, EVP_sha256()) == 0)
+	if (X509_sign(cert, pkey, EVP_sha384()) == 0)
 	{
 		LOG_ERROR("Unable to sign the certificate: %s", ERR_error_string(ERR_get_error(), NULL));
 		goto out;
@@ -899,8 +984,8 @@ static void log_openssl_error(struct net_connection* con, const char* call, int 
  */
 static void log_openssl_established(struct net_connection* con, const char* how)
 {
-	LOG_INFO("TLS[fd=%d] %s: %s, cipher %s", net_con_get_sd(con), how,
-		net_ssl_get_tls_version(con), net_ssl_get_tls_cipher(con));
+	LOG_INFO("TLS[fd=%d] %s: %s, cipher %s, group %s", net_con_get_sd(con), how,
+		net_ssl_get_tls_version(con), net_ssl_get_tls_cipher(con), net_ssl_get_tls_group(con));
 }
 
 /** Which call is being reported, for the log line above. */
@@ -990,6 +1075,8 @@ ssize_t net_con_ssl_accept(struct net_connection* con)
 	if (ret > 0)
 	{
 		net_stats_tls_add_accept();
+		if (group_is_post_quantum(net_ssl_get_tls_group(con)))
+			net_stats_tls_add_accept_pq();
 		log_openssl_established(con, "accepted");
 	}
 	return ret;
@@ -1243,5 +1330,21 @@ const char* net_ssl_get_tls_cipher(struct net_connection* con)
 	struct net_ssl_openssl* handle = get_handle(con);
 	const SSL_CIPHER *cipher = SSL_get_current_cipher(handle->ssl);
 	return SSL_CIPHER_get_name(cipher);
+}
+
+const char* net_ssl_get_tls_group(struct net_connection* con)
+{
+	struct net_ssl_openssl* handle = get_handle(con);
+	const char* name = NULL;
+
+	/* LibreSSL has no way to ask. */
+#if defined(LIBRESSL_VERSION_NUMBER)
+	(void) handle;
+#else
+	int id = SSL_get_negotiated_group(handle->ssl);
+	if (id != NID_undef)
+		name = SSL_group_to_name(handle->ssl, id);
+#endif
+	return name ? name : "unknown";
 }
 
