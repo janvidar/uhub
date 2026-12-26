@@ -137,7 +137,9 @@ jobs:
               echo
               echo 'Checksums are in `SHA256SUMS`. See the ChangeLog for what changed.'
             } >"$notes"
-            gh release create "$tag" dist/* --draft --title "uhub $tag" --notes-file "$notes"
+            # A candidate (0.9.0-rc1) must not become the "latest" release.
+            pre=; case "$tag" in *-*) pre=--prerelease ;; esac
+            gh release create "$tag" dist/* --draft $pre --title "uhub $tag" --notes-file "$notes"
           fi
 
   # ---------------------------------------------------------------------------
@@ -274,4 +276,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit '${{ needs.source.outputs.tag }}' --draft=false
+        run: |
+          tag='${{ needs.source.outputs.tag }}'
+          case "$tag" in
+            *-*) gh release edit "$tag" --draft=false --prerelease ;;
+            *)   gh release edit "$tag" --draft=false ;;
+          esac

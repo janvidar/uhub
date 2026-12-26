@@ -1,11 +1,11 @@
 # uhub — outstanding work
 
-State: master is 0.9.0 in CMakeLists.txt, build.zig and build.zig.zon (not yet
-tagged): TLS required by default, post-quantum key exchange, key-pinned hub
-links, uhub-seeder, uhub-fuse and BBS0. After the tag, master goes to the next
-version with the "dev" label (doc/release.txt). 0.8.4 is the latest release, from
-the 0.8.x-stable branch. The post-quantum work is not going to be backported
-there.
+State: master is 0.9.0-rc1 in CMakeLists.txt, build.zig and build.zig.zon. For
+0.9.0, empty the label again. New in 0.9: TLS required by default, post-quantum
+key exchange, key-pinned hub links, uhub-seeder, uhub-fuse and BBS0. After the
+tag, master goes to the next version with the "dev" label (doc/release.txt).
+0.8.4 is the latest release, from the 0.8.x-stable branch. The post-quantum work
+is not going to be backported there.
 
 ## HBRI
 - A failed or lost ITCP challenge is not retried within a session; the client

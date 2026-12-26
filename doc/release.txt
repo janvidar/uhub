@@ -35,7 +35,9 @@ Between releases master carries the next version with the pre-release label
 "dev" (0.9.0-dev; `uhub -V` reports 0.9.0-dev-git-<hash>). Releasing means
 emptying the label in CMakeLists.txt and build.zig and dropping "-dev" from
 build.zig.zon; the workflow refuses a tag while the label is still "dev". For a
-release candidate tagged x.y.z-rc1, set the label to "rc1" instead.
+release candidate tagged x.y.z-rc1, set the label to "rc1" instead, and
+build.zig.zon to "x.y.z-rc1"; empty them again for the release. The top section
+of ChangeLog stays x.y.z.
 
 After the release, bump master to the next x.y.z with the label back at "dev".
 
@@ -48,7 +50,8 @@ Tagging
 -------
 
 Tags carry no "v" prefix -- 0.8.0, not v0.8.0. The release workflow triggers on
-[0-9]+.[0-9]+.[0-9]+*, so -rc suffixes are released the same way.
+[0-9]+.[0-9]+.[0-9]+*, so -rc suffixes are released the same way,
+but as a pre-release, which GitHub does not show as the latest release.
 
     git tag -a 0.8.1 -m "uhub 0.8.1"
     git push origin 0.8.1
